@@ -56,9 +56,13 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const bindBtn = (key: 'left' | 'right' | 'gas' | 'rev' | 'drift' | 'boost') => ({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
       activeMap.current.get(key)?.add(e.pointerId);
       syncInputs();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore on browsers/WebViews where pointer capture is unsupported
+      }
     },
     onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.preventDefault();
@@ -66,6 +70,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       syncInputs();
     },
     onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
+      activeMap.current.get(key)?.delete(e.pointerId);
+      syncInputs();
+    },
+    onLostPointerCapture: (e: React.PointerEvent<HTMLButtonElement>) => {
       activeMap.current.get(key)?.delete(e.pointerId);
       syncInputs();
     },
