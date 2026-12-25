@@ -1,0 +1,283 @@
+import { useEffect, useRef, useState, useCallback } from 'react';
+import { SnowPlowEngine } from './game/SnowPlowEngine';
+import { GameHudSnapshot, GameScreen, PersistentSave, UpgradeKey, createDefaultSave, loadSave } from './game/types';
+import { TitleOverlay } from './components/TitleOverlay';
+import { GameHud } from './components/GameHud';
+import { ShopModal } from './components/ShopModal';
+
+const INITIAL_HUD: GameHudSnapshot = {
+  screen: 'title',
+  shiftNumber: 1,
+  shiftTitle: 'Crisp Morning Flurry',
+  timeRemaining: 95,
+  clearedPercent: 0,
+  targetPercent: 72,
+  coins: 0,
+  totalCoinsEarned: 0,
+  comboMultiplier: 1,
+  comboPoints: 0,
+  comboTimerRatio: 0,
+  isDrifting: false,
+  boostCharge: 100,
+  isBoosting: false,
+  speedKmh: 0,
+  nearGarage: false,
+  driftsSmashed: 0,
+  totalDrifts: 10,
+  lastShiftBonus: 0,
+  lastShiftPerfection: false,
+  muted: false,
+};
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<SnowPlowEngine | null>(null);
+  const shopOriginRef = useRef<GameScreen>('playing');
+
+  const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
+  const [saveSnapshot, setSaveSnapshot] = useState<PersistentSave>(() => loadSave() ?? createDefaultSave());
+  const [contextLost, setContextLost] = useState(false);
+
+  useEffect(() => {
+    const el = mountRef.current;
+    if (!el) return;
+
+    const engine = new SnowPlowEngine(
+      el,
+      (snapshot) => {
+        setHud(snapshot);
+      },
+      (lost) => {
+        setContextLost(lost);
+      },
+    );
+    engineRef.current = engine;
+    setSaveSnapshot(engine.getSaveSnapshot());
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const refreshSave = useCallback(() => {
+    if (engineRef.current) {
+      setSaveSnapshot(engineRef.current.getSaveSnapshot());
+    }
+  }, []);
+
+  const handleStart = useCallback(() => {
+    engineRef.current?.startNewShift();
+    refreshSave();
+  }, [refreshSave]);
+
+  const handleOpenShopFrom = useCallback(
+    (origin: GameScreen) => {
+      shopOriginRef.current = origin;
+      refreshSave();
+      engineRef.current?.setScreen('shop');
+    },
+    [refreshSave],
+  );
+
+  const handleToggleShop = useCallback(() => {
+    refreshSave();
+    if (hud.screen !== 'shop') {
+      shopOriginRef.current = hud.screen === 'paused' ? 'playing' : hud.screen;
+    }
+    engineRef.current?.toggleShop();
+  }, [hud.screen, refreshSave]);
+
+  const handleCloseShop = useCallback(() => {
+    if (!engineRef.current) return;
+    const target = shopOriginRef.current === 'shop' ? 'playing' : shopOriginRef.current;
+    engineRef.current.setScreen(target);
+  }, []);
+
+  const handleBuyUpgrade = useCallback(
+    (key: UpgradeKey) => {
+      engineRef.current?.buyUpgrade(key);
+      refreshSave();
+    },
+    [refreshSave],
+  );
+
+  const handleSelectPaint = useCallback(
+    (paintId: string) => {
+      engineRef.current?.selectOrBuyPaint(paintId);
+      refreshSave();
+    },
+    [refreshSave],
+  );
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-[#121c2b]">
+      {/* Isolated WebGL Viewport Container */}
+      <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+
+      {contextLost && (
+        <div className="absolute inset-0 z-50 bg-[#0e1726] flex items-center justify-center p-6 text-center">
+          <div className="max-w-sm">
+            <h2 className="font-display text-xl font-bold text-white">Graphics Context Paused</h2>
+            <p className="text-sm text-slate-300 mt-2">
+              Your browser temporarily paused 3D rendering. Restoring automatically or reload to continue.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Title Screen */}
+      {hud.screen === 'title' && (
+        <TitleOverlay
+          highestShift={saveSnapshot.highestShift}
+          coins={hud.coins}
+          onStart={handleStart}
+          onOpenShop={() => handleOpenShopFrom('title')}
+        />
+      )}
+
+      {/* Active Gameplay HUD */}
+      {hud.screen === 'playing' && (
+        <GameHud
+          hud={hud}
+          onToggleShop={handleToggleShop}
+          onTogglePause={() => engineRef.current?.togglePause()}
+          onToggleMute={() => engineRef.current?.toggleMute()}
+        />
+      )}
+
+      {/* Garage Shop Modal */}
+      {hud.screen === 'shop' && (
+        <ShopModal
+          save={saveSnapshot}
+          onBuyUpgrade={handleBuyUpgrade}
+          onSelectPaint={handleSelectPaint}
+          onClose={handleCloseShop}
+        />
+      )}
+
+      {/* Pause Modal */}
+      {hud.screen === 'paused' && (
+        <div className="absolute inset-0 z-30 bg-[#0b121d]/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#152030] border border-white/15 rounded-2xl p-6 text-center">
+            <h2 className="font-display text-2xl font-bold text-white">Shift Paused</h2>
+            <p className="text-sm text-slate-300 mt-1">
+              Shift {hud.shiftNumber} · {hud.clearedPercent}% cleared
+            </p>
+
+            <div className="mt-6 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setScreen('playing')}
+                className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm cursor-pointer"
+              >
+                Resume Shift
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleShop}
+                className="w-full py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-white font-semibold text-sm cursor-pointer"
+              >
+                Open Garage Shop
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.startNewShift(hud.shiftNumber)}
+                className="w-full py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-slate-200 font-semibold text-sm cursor-pointer"
+              >
+                Restart Shift
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.resetCareerProgress()}
+                className="w-full py-2.5 rounded-xl text-xs text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 transition-colors cursor-pointer mt-1"
+              >
+                Reset Career Progress
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shift Complete Modal */}
+      {hud.screen === 'shiftComplete' && (
+        <div className="absolute inset-0 z-30 bg-[#0b121d]/80 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#152030] border border-amber-400/35 rounded-2xl p-7 text-center">
+            <p className="text-xs font-semibold text-emerald-300 tracking-wide">
+              {hud.lastShiftPerfection ? '100% Town Perfection' : 'Shift Complete'}
+            </p>
+            <h2 className="font-display text-3xl font-extrabold text-white mt-1">
+              {hud.shiftTitle} Cleared
+            </h2>
+
+            <div className="mt-5 grid grid-cols-3 gap-2.5 bg-[#101926] border border-white/10 rounded-xl p-4">
+              <div>
+                <span className="text-[11px] text-slate-400 block">Cleared</span>
+                <span className="font-mono-num text-lg font-bold text-white">{hud.clearedPercent}%</span>
+              </div>
+              <div>
+                <span className="text-[11px] text-slate-400 block">Shift Bonus</span>
+                <span className="font-mono-num text-lg font-bold text-amber-300">+${hud.lastShiftBonus}</span>
+              </div>
+              <div>
+                <span className="text-[11px] text-slate-400 block">Total Coins</span>
+                <span className="font-mono-num text-lg font-bold text-emerald-300">${hud.coins}</span>
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleOpenShopFrom('shiftComplete')}
+                className="flex-1 py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-white font-semibold text-sm cursor-pointer"
+              >
+                Upgrade Shop
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.startNewShift(hud.shiftNumber + 1)}
+                className="flex-1 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm cursor-pointer"
+              >
+                Start Shift {hud.shiftNumber + 1}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shift Failed Modal */}
+      {hud.screen === 'shiftFailed' && (
+        <div className="absolute inset-0 z-30 bg-[#0b121d]/80 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#152030] border border-rose-400/35 rounded-2xl p-7 text-center">
+            <p className="text-xs font-semibold text-rose-300 tracking-wide">
+              Storm Window Closed
+            </p>
+            <h2 className="font-display text-2xl font-extrabold text-white mt-1">
+              Roads Still Snowed In
+            </h2>
+            <p className="text-sm text-slate-300 mt-2">
+              You cleared {hud.clearedPercent}% of Frostcrest ({hud.targetPercent}% needed) and kept all ${hud.coins} earned. Visit the shop or try again!
+            </p>
+
+            <div className="mt-6 flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleOpenShopFrom('shiftFailed')}
+                className="flex-1 py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-white font-semibold text-sm cursor-pointer"
+              >
+                Garage Shop
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.startNewShift(hud.shiftNumber)}
+                className="flex-1 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm cursor-pointer"
+              >
+                Retry Shift {hud.shiftNumber}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
