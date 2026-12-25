@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { Check } from 'lucide-react';
 import { SnowPlowEngine } from './game/SnowPlowEngine';
 import { GameHudSnapshot, GameScreen, PersistentSave, UpgradeKey, VehicleId, createDefaultSave, loadSave } from './game/types';
 import { TitleOverlay } from './components/TitleOverlay';
@@ -21,13 +22,17 @@ const INITIAL_HUD: GameHudSnapshot = {
   isDrifting: false,
   boostCharge: 100,
   isBoosting: false,
+  overdriveRemaining: 0,
   speedKmh: 0,
   nearGarage: false,
   driftsSmashed: 0,
-  totalDrifts: 10,
+  totalDrifts: 12,
   lastShiftBonus: 0,
   lastShiftPerfection: false,
   muted: false,
+  missions: [],
+  eventBanner: null,
+  activeVehicleName: 'Frostcrest 4x4',
 };
 
 export default function App() {
@@ -132,6 +137,14 @@ export default function App() {
     engineRef.current?.setTouchInput(input);
   }, []);
 
+  const handleDrawRadar = useCallback((ctx: CanvasRenderingContext2D, size: number) => {
+    engineRef.current?.drawMiniMap(ctx, size);
+  }, []);
+
+  const handleHonk = useCallback(() => {
+    engineRef.current?.honkHorn();
+  }, []);
+
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#121c2b]">
       {/* Isolated WebGL Viewport Container */}
@@ -153,6 +166,7 @@ export default function App() {
         <TitleOverlay
           highestShift={saveSnapshot.highestShift}
           coins={hud.coins}
+          stats={saveSnapshot.stats}
           onStart={handleStart}
           onOpenShop={() => handleOpenShopFrom('title')}
         />
@@ -168,11 +182,14 @@ export default function App() {
             onToggleShop={handleToggleShop}
             onTogglePause={() => engineRef.current?.togglePause()}
             onToggleMute={() => engineRef.current?.toggleMute()}
+            onHonk={handleHonk}
+            onDrawRadar={handleDrawRadar}
           />
           {showTouchControls && (
             <TouchControls
               onTouchChange={handleTouchChange}
               boostCharge={hud.boostCharge}
+              overdriveActive={hud.overdriveRemaining > 0}
             />
           )}
         </>
@@ -195,10 +212,32 @@ export default function App() {
           <div className="w-full max-w-sm bg-[#152030] border border-white/15 rounded-2xl p-6 text-center">
             <h2 className="font-display text-2xl font-bold text-white">Shift Paused</h2>
             <p className="text-sm text-slate-300 mt-1">
-              Shift {hud.shiftNumber} · {hud.clearedPercent}% cleared
+              Shift {hud.shiftNumber} · {hud.clearedPercent}% cleared · {hud.activeVehicleName}
             </p>
 
-            <div className="mt-6 flex flex-col gap-2.5">
+            {hud.missions.length > 0 && (
+              <div className="mt-4 bg-[#101926] border border-white/10 rounded-xl p-3 text-left space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-400">Shift Contracts</div>
+                {hud.missions.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`flex items-center justify-between text-xs ${
+                      m.completed ? 'text-emerald-300' : 'text-slate-200'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      {m.completed && <Check className="w-3.5 h-3.5" />}
+                      {m.label}
+                    </span>
+                    <span className="font-mono-num text-amber-300">
+                      {m.completed ? `+$${m.rewardCoins}` : `${m.current}/${m.target}`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-5 flex flex-col gap-2.5">
               <button
                 type="button"
                 onClick={() => engineRef.current?.setScreen('playing')}
@@ -235,11 +274,11 @@ export default function App() {
       {/* Shift Complete Modal */}
       {hud.screen === 'shiftComplete' && (
         <div className="absolute inset-0 z-30 bg-[#0b121d]/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#152030] border border-amber-400/35 rounded-2xl p-7 text-center">
+          <div className="w-full max-w-md bg-[#152030] border border-amber-400/35 rounded-2xl p-6 sm:p-7 text-center">
             <p className="text-xs font-semibold text-emerald-300 tracking-wide">
               {hud.lastShiftPerfection ? '100% Town Perfection' : 'Shift Complete'}
             </p>
-            <h2 className="font-display text-3xl font-extrabold text-white mt-1">
+            <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white mt-1">
               {hud.shiftTitle} Cleared
             </h2>
 
@@ -264,7 +303,7 @@ export default function App() {
                 onClick={() => handleOpenShopFrom('shiftComplete')}
                 className="flex-1 py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-white font-semibold text-sm cursor-pointer"
               >
-                Upgrade Shop
+                Garage Shop
               </button>
               <button
                 type="button"
@@ -281,7 +320,7 @@ export default function App() {
       {/* Shift Failed Modal */}
       {hud.screen === 'shiftFailed' && (
         <div className="absolute inset-0 z-30 bg-[#0b121d]/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#152030] border border-rose-400/35 rounded-2xl p-7 text-center">
+          <div className="w-full max-w-md bg-[#152030] border border-rose-400/35 rounded-2xl p-6 sm:p-7 text-center">
             <p className="text-xs font-semibold text-rose-300 tracking-wide">
               Storm Window Closed
             </p>

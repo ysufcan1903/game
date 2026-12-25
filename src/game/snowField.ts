@@ -140,6 +140,7 @@ export class SnowField {
     saltLevel: number,
     saltCenterX: number,
     saltCenterZ: number,
+    thermalLevel = 1,
   ): ClearResult {
     const reach = halfWidth + 1.1;
     const minGx = Math.max(0, this.worldToGrid(bladeCenterX - reach));
@@ -233,6 +234,38 @@ export class SnowField {
       }
     }
 
+    // Thermal Defrost Chassis passively melts edges around the truck
+    if (thermalLevel > 1) {
+      const heatRadius = halfWidth + 0.55 + (thermalLevel - 1) * 0.28;
+      const hMinGx = Math.max(0, this.worldToGrid(bladeCenterX - heatRadius));
+      const hMaxGx = Math.min(this.size - 1, this.worldToGrid(bladeCenterX + heatRadius));
+      const hMinGz = Math.max(0, this.worldToGrid(bladeCenterZ - heatRadius));
+      const hMaxGz = Math.min(this.size - 1, this.worldToGrid(bladeCenterZ + heatRadius));
+      const hrSq = heatRadius * heatRadius;
+      const meltPower = 0.08 + (thermalLevel - 1) * 0.05;
+
+      for (let gz = hMinGz; gz <= hMaxGz; gz++) {
+        const wz = this.gridToWorld(gz);
+        for (let gx = hMinGx; gx <= hMaxGx; gx++) {
+          const wx = this.gridToWorld(gx);
+          const dSq = (wx - bladeCenterX) ** 2 + (wz - bladeCenterZ) ** 2;
+          if (dSq <= hrSq) {
+            const idx = gz * this.size + gx;
+            if (this.snow[idx] > 0.02) {
+              const melt = Math.min(this.snow[idx], meltPower);
+              this.snow[idx] -= melt;
+              if (this.roadMask[idx] === 1) {
+                roadSnowCleared += melt;
+                this.currentRoadSnowSum = Math.max(0, this.currentRoadSnowSum - melt);
+              }
+              snowVolumeCleared += melt;
+              this.dirty = true;
+            }
+          }
+        }
+      }
+    }
+
     const coinsEarned = roadSnowCleared * 1.15 + (snowVolumeCleared - roadSnowCleared) * 0.25;
     return { cellsCleared, snowVolumeCleared, coinsEarned };
   }
@@ -283,6 +316,50 @@ export class SnowField {
       this.data[o + 3] = Math.min(255, Math.round(this.salt[i] * 255));
     }
     this.texture.needsUpdate = true;
+  }
+
+  public fillRadarPixels(pixels: Uint8ClampedArray, outSize: number): void {
+    const step = this.size / outSize;
+    for (let y = 0; y < outSize; y++) {
+      const gz = Math.min(this.size - 1, Math.floor(y * step));
+      for (let x = 0; x < outSize; x++) {
+        const gx = Math.min(this.size - 1, Math.floor(x * step));
+        const idx = gz * this.size + gx;
+        const p = (y * outSize + x) * 4;
+        const isRoad = this.roadMask[idx] === 1;
+        const snowVal = this.snow[idx];
+
+        if (isRoad) {
+          if (snowVal > 0.14) {
+            // Uncleared snow on road (bright icy cyan-white)
+            pixels[p] = 226;
+            pixels[p + 1] = 240;
+            pixels[p + 2] = 254;
+            pixels[p + 3] = 255;
+          } else {
+            // Cleared dark asphalt road
+            pixels[p] = 44;
+            pixels[p + 1] = 57;
+            pixels[p + 2] = 74;
+            pixels[p + 3] = 255;
+          }
+        } else {
+          // Off-road alpine snow / creek
+          const wx = this.gridToWorld(gx);
+          const wz = this.gridToWorld(gz);
+          if (isCreekAt(wx, wz)) {
+            pixels[p] = 56;
+            pixels[p + 1] = 128;
+            pixels[p + 2] = 184;
+          } else {
+            pixels[p] = 22;
+            pixels[p + 1] = 34;
+            pixels[p + 2] = 50;
+          }
+          pixels[p + 3] = 220;
+        }
+      }
+    }
   }
 
   public dispose(): void {

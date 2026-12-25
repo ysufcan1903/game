@@ -324,8 +324,13 @@ export function createSnowplowTruck(
 
   const steelMat = new THREE.MeshStandardMaterial({
     color: 0x262b34,
-    roughness: 0.42,
-    metalness: 0.75,
+    roughness: 0.44,
+    metalness: 0.74,
+  });
+  const darkMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x161b22,
+    roughness: 0.56,
+    metalness: 0.55,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
     color: 0xdbe4ef,
@@ -361,41 +366,247 @@ export function createSnowplowTruck(
     emissiveIntensity: 2.2,
     roughness: 0.2,
   });
-
-  const isCoupe = vehicleId === 'rally-coupe';
-  const isUnimog = vehicleId === 'summit-unimog';
-  const isTitan = vehicleId === 'glacier-titan';
+  const cryoGlowMat = new THREE.MeshStandardMaterial({
+    color: 0x7dd3fc,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 2.6,
+    roughness: 0.2,
+  });
 
   // 1. Soft radial contact shadow
+  const isWideHeavy =
+    vehicleId === 'glacier-titan' ||
+    vehicleId === 'snowcat-groomer' ||
+    vehicleId === 'mammoth-dump' ||
+    vehicleId === 'cryo-hover';
   const shadowPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(isTitan ? 4.3 : 3.8, isTitan ? 6.4 : 5.4),
+    new THREE.PlaneGeometry(isWideHeavy ? 4.5 : 3.8, isWideHeavy ? 6.5 : 5.4),
     new THREE.MeshBasicMaterial({
       map: contactShadowTex,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.56,
       depthWrite: false,
     }),
   );
   shadowPlane.rotation.x = -Math.PI / 2;
-  shadowPlane.position.set(0, 0.03, 0.2);
+  shadowPlane.position.set(0, 0.03, 0.15);
   root.add(shadowPlane);
 
-  // 2. Heavy chassis frame
-  const frameLen = isTitan ? 4.6 : isCoupe ? 3.7 : 3.8;
-  const frameY = isUnimog ? 0.72 : isCoupe ? 0.42 : isTitan ? 0.62 : 0.52;
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(isTitan ? 1.72 : 1.56, 0.32, frameLen), steelMat);
-  frame.position.set(0, frameY, isTitan ? -0.18 : -0.05);
-  frame.castShadow = true;
-  chassisGroup.add(frame);
+  const wheelMeshes: THREE.Object3D[] = [];
+  const frontLeftPivot = new THREE.Group();
+  const frontRightPivot = new THREE.Group();
+  chassisGroup.add(frontLeftPivot, frontRightPivot);
 
-  // 3. Vehicle-specific body & cab silhouette
   let beaconY = 2.13;
   let beaconZ = 0.36;
   let bladeZ = 2.48;
   let baseBladeScale = 1.0;
+  let grilleZ = 1.98;
+  let grilleY = 1.02;
+  let doubleBeacon = false;
+  let hasSaltHopper = false;
+  let hopperScale: [number, number, number] = [1.22, 1.0, 1.48];
+  let hopperPos: [number, number, number] = [0, 1.16, -1.18];
+  let spinnerPos: [number, number, number] = [0, 0.48, -2.02];
 
-  if (isCoupe) {
-    // Sleek AWD Rally Fastback Coupe
+  // Wheel & track helpers
+  const makeWheel = (radius: number, width: number, hubMat: THREE.Material = chromeMat): THREE.Group => {
+    const wg = new THREE.Group();
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 18), tireMat);
+    tire.rotation.z = Math.PI / 2;
+    tire.castShadow = true;
+    wg.add(tire);
+
+    const hub = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius * 0.54, radius * 0.54, width + 0.03, 12),
+      hubMat,
+    );
+    hub.rotation.z = Math.PI / 2;
+    wg.add(hub);
+
+    const lug = new THREE.Mesh(new THREE.BoxGeometry(width + 0.05, radius * 0.25, radius * 0.25), steelMat);
+    wg.add(lug);
+    return wg;
+  };
+
+  const makeTrackPod = (len: number, height: number, width: number): THREE.Group => {
+    const tg = new THREE.Group();
+    const beltShape = new THREE.Shape();
+    const r = height * 0.5;
+    const halfL = len * 0.5 - r;
+    beltShape.absarc(-halfL, 0, r, Math.PI * 0.5, Math.PI * 1.5, false);
+    beltShape.absarc(halfL, 0, r, -Math.PI * 0.5, Math.PI * 0.5, false);
+    beltShape.closePath();
+
+    const beltGeo = new THREE.ExtrudeGeometry(beltShape, {
+      depth: width,
+      bevelEnabled: true,
+      bevelThickness: 0.03,
+      bevelSize: 0.03,
+      bevelSegments: 2,
+    });
+    beltGeo.rotateY(-Math.PI / 2);
+    beltGeo.translate(width * 0.5, 0, 0);
+    const belt = new THREE.Mesh(beltGeo, tireMat);
+    belt.castShadow = true;
+    tg.add(belt);
+
+    const core = new THREE.Mesh(new THREE.BoxGeometry(width * 0.82, height * 0.52, len * 0.68), steelMat);
+    tg.add(core);
+
+    for (const rz of [-halfL, 0, halfL]) {
+      const roller = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.68, r * 0.68, width + 0.05, 12), accentMat);
+      roller.rotation.z = Math.PI / 2;
+      roller.position.z = rz;
+      tg.add(roller);
+    }
+    return tg;
+  };
+
+  const mountWheels = (
+    frontR: number,
+    frontW: number,
+    rearR: number,
+    rearW: number,
+    trackX: number,
+    frontZ: number,
+    rearZs: number[],
+    hubMat: THREE.Material = chromeMat,
+  ) => {
+    frontLeftPivot.position.set(-trackX, frontR, frontZ);
+    const fl = makeWheel(frontR, frontW, hubMat);
+    frontLeftPivot.add(fl);
+    wheelMeshes.push(fl);
+
+    frontRightPivot.position.set(trackX, frontR, frontZ);
+    const fr = makeWheel(frontR, frontW, hubMat);
+    frontRightPivot.add(fr);
+    wheelMeshes.push(fr);
+
+    for (const rz of rearZs) {
+      const rl = makeWheel(rearR, rearW, hubMat);
+      rl.position.set(-trackX - 0.02, rearR, rz);
+      chassisGroup.add(rl);
+      wheelMeshes.push(rl);
+
+      const rr = makeWheel(rearR, rearW, hubMat);
+      rr.position.set(trackX + 0.02, rearR, rz);
+      chassisGroup.add(rr);
+      wheelMeshes.push(rr);
+    }
+  };
+
+  // Helper for frame bar
+  const addFrame = (w: number, y: number, len: number, z = -0.05) => {
+    const f = new THREE.Mesh(new THREE.BoxGeometry(w, 0.3, len), steelMat);
+    f.position.set(0, y, z);
+    f.castShadow = true;
+    chassisGroup.add(f);
+  };
+
+  if (vehicleId === 'mini-keivan') {
+    addFrame(1.36, 0.38, 3.1, 0);
+    const keiShape = new THREE.Shape();
+    keiShape.moveTo(-0.35, 0);
+    keiShape.lineTo(1.22, 0);
+    keiShape.lineTo(1.25, 0.65);
+    keiShape.lineTo(0.92, 1.38);
+    keiShape.lineTo(-0.35, 1.38);
+    keiShape.closePath();
+    const keiGeo = new THREE.ExtrudeGeometry(keiShape, {
+      depth: 1.42,
+      bevelEnabled: true,
+      bevelThickness: 0.06,
+      bevelSize: 0.06,
+      bevelSegments: 2,
+    });
+    keiGeo.rotateY(-Math.PI / 2);
+    keiGeo.translate(0.71, 0.48, 0.35);
+    const cab = new THREE.Mesh(keiGeo, cabMaterial);
+    cab.castShadow = true;
+    chassisGroup.add(cab);
+
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.56, 0.12), glassMat);
+    ws.position.set(0, 1.48, 1.44);
+    ws.rotation.x = -0.3;
+    chassisGroup.add(ws);
+
+    const sw = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.45, 0.72), glassMat);
+    sw.position.set(0, 1.48, 0.62);
+    chassisGroup.add(sw);
+
+    const bed = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.35, 1.45), accentMat);
+    bed.position.set(0, 0.7, -0.78);
+    bed.castShadow = true;
+    chassisGroup.add(bed);
+
+    mountWheels(0.35, 0.28, 0.35, 0.28, 0.78, 1.02, [-0.95]);
+    beaconY = 1.92;
+    beaconZ = 0.65;
+    bladeZ = 2.08;
+    baseBladeScale = 0.96;
+    grilleZ = 1.62;
+    grilleY = 0.8;
+    spinnerPos = [0, 0.4, -1.58];
+  } else if (vehicleId === 'snow-buggy') {
+    addFrame(1.48, 0.42, 3.55, -0.05);
+    const podShape = new THREE.Shape();
+    podShape.moveTo(-1.45, 0);
+    podShape.lineTo(1.52, 0);
+    podShape.lineTo(1.45, 0.42);
+    podShape.lineTo(0.45, 0.54);
+    podShape.lineTo(-1.45, 0.64);
+    podShape.closePath();
+    const podGeo = new THREE.ExtrudeGeometry(podShape, {
+      depth: 1.24,
+      bevelEnabled: true,
+      bevelThickness: 0.05,
+      bevelSize: 0.05,
+      bevelSegments: 2,
+    });
+    podGeo.rotateY(-Math.PI / 2);
+    podGeo.translate(0.62, 0.48, 0);
+    const hull = new THREE.Mesh(podGeo, cabMaterial);
+    hull.castShadow = true;
+    chassisGroup.add(hull);
+
+    // Open tubular roll cage
+    const barMat = accentMat;
+    for (const sx of [-0.52, 0.52]) {
+      const hoop = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.05, 8), barMat);
+      hoop.position.set(sx, 1.28, 0.42);
+      hoop.rotation.x = -0.35;
+      chassisGroup.add(hoop);
+
+      const backBar = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.38, 8), barMat);
+      backBar.position.set(sx, 1.34, -0.58);
+      backBar.rotation.x = 0.62;
+      chassisGroup.add(backBar);
+    }
+    const roofPlate = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.08, 0.85), steelMat);
+    roofPlate.position.set(0, 1.66, -0.02);
+    chassisGroup.add(roofPlate);
+
+    // Exposed twin rear turbo pipes + wing
+    const engineBlock = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.45, 0.72), chromeMat);
+    engineBlock.position.set(0, 1.06, -1.18);
+    chassisGroup.add(engineBlock);
+
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.09, 0.36), accentMat);
+    wing.position.set(0, 1.62, -1.52);
+    wing.rotation.x = 0.18;
+    chassisGroup.add(wing);
+
+    mountWheels(0.46, 0.36, 0.5, 0.42, 0.96, 1.22, [-1.12], accentMat);
+    beaconY = 1.74;
+    beaconZ = 0.15;
+    bladeZ = 2.25;
+    baseBladeScale = 1.0;
+    grilleZ = 1.56;
+    grilleY = 0.74;
+    spinnerPos = [0, 0.45, -1.8];
+  } else if (vehicleId === 'rally-coupe') {
+    addFrame(1.54, 0.42, 3.7, -0.05);
     const coupeShape = new THREE.Shape();
     coupeShape.moveTo(-1.82, 0);
     coupeShape.lineTo(1.75, 0);
@@ -418,15 +629,12 @@ export function createSnowplowTruck(
     coupeGeo.translate(0.79, 0.48, 0.0);
     const bodyMesh = new THREE.Mesh(coupeGeo, cabMaterial);
     bodyMesh.castShadow = true;
-    bodyMesh.receiveShadow = true;
     chassisGroup.add(bodyMesh);
 
-    // Hood intake scoop
     const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.48), steelMat);
     scoop.position.set(0, 1.16, 1.12);
     chassisGroup.add(scoop);
 
-    // Windshield & side glass
     const ws = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.44, 0.14), glassMat);
     ws.position.set(0, 1.38, 0.52);
     ws.rotation.x = -0.68;
@@ -436,7 +644,6 @@ export function createSnowplowTruck(
     sideWin.position.set(0, 1.36, -0.22);
     chassisGroup.add(sideWin);
 
-    // Rear rally wing spoiler
     const wingBlade = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.1, 0.36), accentMat);
     wingBlade.position.set(0, 1.58, -1.62);
     wingBlade.rotation.x = 0.14;
@@ -449,7 +656,6 @@ export function createSnowplowTruck(
       chassisGroup.add(strut);
     }
 
-    // Rally roof spotlight pod
     const pod = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.14, 0.26), steelMat);
     pod.position.set(0, 1.66, 0.22);
     chassisGroup.add(pod);
@@ -460,18 +666,98 @@ export function createSnowplowTruck(
       chassisGroup.add(spot);
     }
 
-    // Compact rear brine tank
-    const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 1.05, 12), accentMat);
-    tank.rotation.z = Math.PI / 2;
-    tank.position.set(0, 0.85, -1.55);
-    chassisGroup.add(tank);
-
+    mountWheels(0.4, 0.34, 0.4, 0.36, 0.92, 1.24, [-1.12], accentMat);
     beaconY = 1.76;
     beaconZ = -0.15;
     bladeZ = 2.28;
-    baseBladeScale = 1.02;
-  } else if (isUnimog) {
-    // Tall Cab-Over Summit Unimog Crawler
+    baseBladeScale = 1.04;
+    grilleZ = 1.76;
+    grilleY = 0.82;
+  } else if (vehicleId === 'ranger-suv') {
+    addFrame(1.62, 0.52, 4.0, -0.05);
+    const suvShape = new THREE.Shape();
+    suvShape.moveTo(-1.95, 0);
+    suvShape.lineTo(1.85, 0);
+    suvShape.lineTo(1.85, 0.68);
+    suvShape.lineTo(1.02, 0.78);
+    suvShape.lineTo(0.68, 1.44);
+    suvShape.lineTo(-1.72, 1.44);
+    suvShape.lineTo(-1.95, 0.76);
+    suvShape.closePath();
+
+    const suvGeo = new THREE.ExtrudeGeometry(suvShape, {
+      depth: 1.62,
+      bevelEnabled: true,
+      bevelThickness: 0.07,
+      bevelSize: 0.06,
+      bevelSegments: 2,
+    });
+    suvGeo.rotateY(-Math.PI / 2);
+    suvGeo.translate(0.81, 0.62, 0);
+    const body = new THREE.Mesh(suvGeo, cabMaterial);
+    body.castShadow = true;
+    chassisGroup.add(body);
+
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(1.46, 0.52, 0.14), glassMat);
+    ws.position.set(0, 1.72, 0.92);
+    ws.rotation.x = -0.45;
+    chassisGroup.add(ws);
+
+    const sideW = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.44, 1.95), glassMat);
+    sideW.position.set(0, 1.72, -0.45);
+    chassisGroup.add(sideW);
+
+    // Roof cargo rack + rear spare tire
+    const rack = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.12, 1.85), steelMat);
+    rack.position.set(0, 2.16, -0.45);
+    chassisGroup.add(rack);
+
+    const spare = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.24, 14), tireMat);
+    spare.rotation.x = Math.PI / 2;
+    spare.position.set(0, 1.25, -2.02);
+    chassisGroup.add(spare);
+
+    mountWheels(0.48, 0.36, 0.48, 0.36, 0.94, 1.32, [-1.18]);
+    beaconY = 2.26;
+    beaconZ = 0.52;
+    bladeZ = 2.52;
+    baseBladeScale = 1.1;
+    grilleZ = 1.94;
+    grilleY = 1.02;
+  } else if (vehicleId === 'vintage-tractor') {
+    addFrame(1.24, 0.64, 3.3, 0.05);
+    // Narrow classic tractor nose
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.82, 1.75), cabMaterial);
+    hood.position.set(0, 1.22, 0.85);
+    hood.castShadow = true;
+    chassisGroup.add(hood);
+
+    // Tall glazed tractor cab
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.38, 1.35, 1.22), cabMaterial);
+    cab.position.set(0, 1.65, -0.62);
+    cab.castShadow = true;
+    chassisGroup.add(cab);
+
+    const cabGlass = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.68, 1.28), glassMat);
+    cabGlass.position.set(0, 1.82, -0.62);
+    chassisGroup.add(cabGlass);
+
+    // Vertical tractor smokestack with cap
+    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.25, 10), darkMetalMat);
+    stack.position.set(0.32, 1.95, 1.15);
+    chassisGroup.add(stack);
+
+    // Small front wheels + GIANT rear lug wheels
+    mountWheels(0.38, 0.3, 0.72, 0.52, 0.92, 1.35, [-0.88], accentMat);
+    beaconY = 2.38;
+    beaconZ = -0.55;
+    bladeZ = 2.56;
+    baseBladeScale = 1.14;
+    grilleZ = 1.76;
+    grilleY = 1.18;
+    spinnerPos = [0, 0.56, -1.78];
+  } else if (vehicleId === 'summit-unimog') {
+    addFrame(1.58, 0.72, 3.9, -0.05);
     const mogShape = new THREE.Shape();
     mogShape.moveTo(-0.4, 0);
     mogShape.lineTo(1.58, 0);
@@ -491,7 +777,6 @@ export function createSnowplowTruck(
     mogGeo.translate(0.84, 0.84, 0.38);
     const cabMesh = new THREE.Mesh(mogGeo, cabMaterial);
     cabMesh.castShadow = true;
-    cabMesh.receiveShadow = true;
     chassisGroup.add(cabMesh);
 
     const ws = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.62, 0.14), glassMat);
@@ -503,17 +788,14 @@ export function createSnowplowTruck(
     sideWin.position.set(0, 1.96, 0.72);
     chassisGroup.add(sideWin);
 
-    // Tall vertical off-road snorkel
     const snorkel = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.65, 10), steelMat);
     snorkel.position.set(-0.92, 1.95, 0.45);
     chassisGroup.add(snorkel);
 
-    // Expedition roof rack + spare tire
     const rack = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.12, 1.38), steelMat);
     rack.position.set(0, 2.52, 0.68);
     chassisGroup.add(rack);
 
-    // Flatbed cylindrical heated brine tank
     const bed = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.24, 1.95), steelMat);
     bed.position.set(0, 0.96, -1.08);
     chassisGroup.add(bed);
@@ -524,12 +806,310 @@ export function createSnowplowTruck(
     drum.castShadow = true;
     chassisGroup.add(drum);
 
+    mountWheels(0.56, 0.42, 0.56, 0.42, 0.94, 1.28, [-1.12]);
     beaconY = 2.66;
     beaconZ = 1.05;
     bladeZ = 2.62;
+    baseBladeScale = 1.15;
+    grilleZ = 2.02;
+    grilleY = 1.24;
+  } else if (vehicleId === 'arctic-van') {
+    addFrame(1.64, 0.48, 4.1, -0.05);
+    const vanShape = new THREE.Shape();
+    vanShape.moveTo(-1.98, 0);
+    vanShape.lineTo(1.88, 0);
+    vanShape.lineTo(1.88, 0.62);
+    vanShape.lineTo(1.42, 1.58);
+    vanShape.lineTo(-1.94, 1.58);
+    vanShape.closePath();
+
+    const vanGeo = new THREE.ExtrudeGeometry(vanShape, {
+      depth: 1.72,
+      bevelEnabled: true,
+      bevelThickness: 0.08,
+      bevelSize: 0.07,
+      bevelSegments: 2,
+    });
+    vanGeo.rotateY(-Math.PI / 2);
+    vanGeo.translate(0.86, 0.56, 0);
+    const body = new THREE.Mesh(vanGeo, cabMaterial);
+    body.castShadow = true;
+    chassisGroup.add(body);
+
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.22, 3.4), accentMat);
+    stripe.position.set(0, 1.12, -0.15);
+    chassisGroup.add(stripe);
+
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.58, 0.14), glassMat);
+    ws.position.set(0, 1.72, 1.62);
+    ws.rotation.x = -0.35;
+    chassisGroup.add(ws);
+
+    const sw = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.46, 1.1), glassMat);
+    sw.position.set(0, 1.72, 0.88);
+    chassisGroup.add(sw);
+
+    mountWheels(0.46, 0.36, 0.46, 0.38, 0.96, 1.35, [-1.22]);
+    beaconY = 2.24;
+    beaconZ = 0.82;
+    doubleBeacon = true;
+    bladeZ = 2.58;
     baseBladeScale = 1.14;
+    grilleZ = 1.96;
+    grilleY = 0.92;
+  } else if (vehicleId === 'half-track') {
+    addFrame(1.62, 0.62, 4.15, -0.1);
+    const htShape = new THREE.Shape();
+    htShape.moveTo(-0.55, 0);
+    htShape.lineTo(1.62, 0);
+    htShape.lineTo(1.62, 0.72);
+    htShape.lineTo(0.88, 0.82);
+    htShape.lineTo(0.55, 1.5);
+    htShape.lineTo(-0.55, 1.5);
+    htShape.closePath();
+
+    const htGeo = new THREE.ExtrudeGeometry(htShape, {
+      depth: 1.64,
+      bevelEnabled: true,
+      bevelThickness: 0.06,
+      bevelSize: 0.06,
+      bevelSegments: 2,
+    });
+    htGeo.rotateY(-Math.PI / 2);
+    htGeo.translate(0.82, 0.66, 0.45);
+    const cab = new THREE.Mesh(htGeo, cabMaterial);
+    cab.castShadow = true;
+    chassisGroup.add(cab);
+
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.52, 0.14), glassMat);
+    ws.position.set(0, 1.76, 1.24);
+    ws.rotation.x = -0.3;
+    chassisGroup.add(ws);
+
+    // Front steered tires + rear caterpillar track pods!
+    frontLeftPivot.position.set(-0.96, 0.48, 1.48);
+    const fl = makeWheel(0.48, 0.38, accentMat);
+    frontLeftPivot.add(fl);
+    wheelMeshes.push(fl);
+
+    frontRightPivot.position.set(0.96, 0.48, 1.48);
+    const fr = makeWheel(0.48, 0.38, accentMat);
+    frontRightPivot.add(fr);
+    wheelMeshes.push(fr);
+
+    const trackL = makeTrackPod(1.95, 0.86, 0.52);
+    trackL.position.set(-1.02, 0.44, -1.05);
+    const trackR = makeTrackPod(1.95, 0.86, 0.52);
+    trackR.position.set(1.02, 0.44, -1.05);
+    chassisGroup.add(trackL, trackR);
+
+    hasSaltHopper = true;
+    hopperScale = [1.28, 0.95, 1.58];
+    hopperPos = [0, 1.22, -1.18];
+    beaconY = 2.24;
+    beaconZ = 0.45;
+    bladeZ = 2.68;
+    baseBladeScale = 1.2;
+    grilleZ = 2.12;
+    grilleY = 1.04;
+  } else if (vehicleId === 'snowcat-groomer') {
+    addFrame(1.92, 0.62, 4.1, -0.1);
+    const catShape = new THREE.Shape();
+    catShape.moveTo(-0.7, 0);
+    catShape.lineTo(1.45, 0);
+    catShape.lineTo(1.45, 0.72);
+    catShape.lineTo(1.02, 1.65);
+    catShape.lineTo(-0.65, 1.65);
+    catShape.closePath();
+
+    const catGeo = new THREE.ExtrudeGeometry(catShape, {
+      depth: 1.9,
+      bevelEnabled: true,
+      bevelThickness: 0.06,
+      bevelSize: 0.06,
+      bevelSegments: 2,
+    });
+    catGeo.rotateY(-Math.PI / 2);
+    catGeo.translate(0.95, 0.74, 0.45);
+    const cab = new THREE.Mesh(catGeo, cabMaterial);
+    cab.castShadow = true;
+    chassisGroup.add(cab);
+
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.72, 0.14), glassMat);
+    ws.position.set(0, 1.96, 1.68);
+    ws.rotation.x = -0.25;
+    chassisGroup.add(ws);
+
+    // Twin wide ski-groomer caterpillar tracks
+    const trackL = makeTrackPod(3.85, 0.92, 0.68);
+    trackL.position.set(-1.18, 0.47, -0.15);
+    const trackR = makeTrackPod(3.85, 0.92, 0.68);
+    trackR.position.set(1.18, 0.47, -0.15);
+    chassisGroup.add(trackL, trackR);
+
+    // Rear snow tiller fin
+    const tiller = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.28, 0.55), accentMat);
+    tiller.position.set(0, 0.34, -2.28);
+    chassisGroup.add(tiller);
+
+    // Hidden steering dummy wheels for visual rotation sync
+    const d1 = makeWheel(0.2, 0.1);
+    d1.visible = false;
+    frontLeftPivot.add(d1);
+    const d2 = makeWheel(0.2, 0.1);
+    d2.visible = false;
+    frontRightPivot.add(d2);
+
+    beaconY = 2.48;
+    beaconZ = 0.65;
+    doubleBeacon = true;
+    bladeZ = 2.86;
+    baseBladeScale = 1.35;
+    grilleZ = 1.95;
+    grilleY = 1.15;
+    spinnerPos = [0, 0.55, -2.4];
+  } else if (vehicleId === 'aurora-supercar') {
+    addFrame(1.72, 0.34, 4.05, -0.05);
+    const scShape = new THREE.Shape();
+    scShape.moveTo(-1.95, 0);
+    scShape.lineTo(1.92, 0);
+    scShape.lineTo(1.88, 0.32);
+    scShape.lineTo(0.88, 0.58);
+    scShape.lineTo(0.15, 1.0);
+    scShape.lineTo(-0.92, 1.0);
+    scShape.lineTo(-1.75, 0.64);
+    scShape.lineTo(-1.95, 0.46);
+    scShape.closePath();
+
+    const scGeo = new THREE.ExtrudeGeometry(scShape, {
+      depth: 1.76,
+      bevelEnabled: true,
+      bevelThickness: 0.06,
+      bevelSize: 0.06,
+      bevelSegments: 3,
+    });
+    scGeo.rotateY(-Math.PI / 2);
+    scGeo.translate(0.88, 0.36, 0);
+    const body = new THREE.Mesh(scGeo, cabMaterial);
+    body.castShadow = true;
+    chassisGroup.add(body);
+
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.36, 1.48), glassMat);
+    canopy.position.set(0, 1.18, -0.2);
+    chassisGroup.add(canopy);
+
+    const gtWing = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.08, 0.42), accentMat);
+    gtWing.position.set(0, 1.36, -1.78);
+    gtWing.rotation.x = 0.12;
+    chassisGroup.add(gtWing);
+
+    mountWheels(0.4, 0.38, 0.43, 0.44, 0.98, 1.32, [-1.24], accentMat);
+    beaconY = 1.42;
+    beaconZ = -0.35;
+    bladeZ = 2.48;
+    baseBladeScale = 1.18;
+    grilleZ = 1.94;
+    grilleY = 0.58;
+  } else if (vehicleId === 'mammoth-dump') {
+    addFrame(2.05, 0.78, 4.7, -0.15);
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.85, 1.45, 1.55), cabMaterial);
+    cab.position.set(0, 1.65, 1.25);
+    cab.castShadow = true;
+    chassisGroup.add(cab);
+
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.62, 0.14), glassMat);
+    ws.position.set(0, 1.88, 2.04);
+    chassisGroup.add(ws);
+
+    // Massive quarry dump hopper body with angled visor
+    const dumpBody = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.25, 2.55), accentMat);
+    dumpBody.position.set(0, 1.55, -0.98);
+    dumpBody.castShadow = true;
+    chassisGroup.add(dumpBody);
+
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.18, 0.95), accentMat);
+    visor.position.set(0, 2.38, 0.78);
+    visor.rotation.x = 0.15;
+    chassisGroup.add(visor);
+
+    mountWheels(0.64, 0.54, 0.64, 0.54, 1.16, 1.52, [-0.55, -1.78], steelMat);
+    beaconY = 2.55;
+    beaconZ = 1.05;
+    doubleBeacon = true;
+    bladeZ = 2.98;
+    baseBladeScale = 1.42;
+    grilleZ = 2.28;
+    grilleY = 1.06;
+    spinnerPos = [0, 0.64, -2.55];
+  } else if (vehicleId === 'cryo-hover') {
+    // Futuristic Cryo-Jet Hover Rig
+    const skirt = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.34, 4.35), darkMetalMat);
+    skirt.position.set(0, 0.38, 0);
+    skirt.castShadow = true;
+    chassisGroup.add(skirt);
+
+    const glowRim = new THREE.Mesh(new THREE.BoxGeometry(2.24, 0.1, 4.4), cryoGlowMat);
+    glowRim.position.set(0, 0.28, 0);
+    chassisGroup.add(glowRim);
+
+    const hullShape = new THREE.Shape();
+    hullShape.moveTo(-1.95, 0);
+    hullShape.lineTo(1.98, 0);
+    hullShape.lineTo(1.85, 0.44);
+    hullShape.lineTo(0.55, 0.95);
+    hullShape.lineTo(-1.15, 0.95);
+    hullShape.lineTo(-1.95, 0.52);
+    hullShape.closePath();
+
+    const hullGeo = new THREE.ExtrudeGeometry(hullShape, {
+      depth: 1.72,
+      bevelEnabled: true,
+      bevelThickness: 0.08,
+      bevelSize: 0.08,
+      bevelSegments: 3,
+    });
+    hullGeo.rotateY(-Math.PI / 2);
+    hullGeo.translate(0.86, 0.54, 0);
+    const hull = new THREE.Mesh(hullGeo, cabMaterial);
+    hull.castShadow = true;
+    chassisGroup.add(hull);
+
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.44, 1.55), glassMat);
+    canopy.position.set(0, 1.38, 0.12);
+    chassisGroup.add(canopy);
+
+    // Twin glowing rear cryo-jet turbines
+    for (const tx of [-0.62, 0.62]) {
+      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 1.25, 14), steelMat);
+      pod.rotation.x = Math.PI / 2;
+      pod.position.set(tx, 0.92, -1.58);
+      pod.castShadow = true;
+      chassisGroup.add(pod);
+
+      const core = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.2, 12), cryoGlowMat);
+      core.rotation.x = Math.PI / 2;
+      core.position.set(tx, 0.92, -2.22);
+      chassisGroup.add(core);
+      wheelMeshes.push(core);
+    }
+
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 0.45), accentMat);
+    fin.position.set(0, 1.56, -1.65);
+    chassisGroup.add(fin);
+
+    beaconY = 1.66;
+    beaconZ = -0.35;
+    doubleBeacon = true;
+    bladeZ = 2.68;
+    baseBladeScale = 1.38;
+    grilleZ = 2.04;
+    grilleY = 0.72;
+    spinnerPos = [0, 0.48, -2.28];
   } else {
     // Classic Frostcrest 4x4 OR Heavy Glacier Titan 6x6
+    const isTitan = vehicleId === 'glacier-titan';
+    addFrame(isTitan ? 1.72 : 1.56, isTitan ? 0.62 : 0.52, isTitan ? 4.6 : 3.8, isTitan ? -0.18 : -0.05);
+
     const cabShape = new THREE.Shape();
     cabShape.moveTo(-0.75, 0);
     cabShape.lineTo(isTitan ? 1.72 : 1.5, 0);
@@ -551,7 +1131,6 @@ export function createSnowplowTruck(
     cabGeo.translate(isTitan ? 0.87 : 0.78, isTitan ? 0.74 : 0.66, 0.48);
     const cabMesh = new THREE.Mesh(cabGeo, cabMaterial);
     cabMesh.castShadow = true;
-    cabMesh.receiveShadow = true;
     chassisGroup.add(cabMesh);
 
     const windshield = new THREE.Mesh(new THREE.BoxGeometry(isTitan ? 1.56 : 1.42, 0.54, 0.14), glassMat);
@@ -563,7 +1142,6 @@ export function createSnowplowTruck(
     sideWindows.position.set(0, isTitan ? 1.86 : 1.69, 0.44);
     chassisGroup.add(sideWindows);
 
-    // Twin chrome vertical exhaust stacks
     const pipeGeo = new THREE.CylinderGeometry(0.07, 0.08, isTitan ? 1.75 : 1.42, 10);
     const pipeL = new THREE.Mesh(pipeGeo, chromeMat);
     pipeL.position.set(isTitan ? -0.88 : -0.74, isTitan ? 1.75 : 1.55, -0.3);
@@ -572,7 +1150,6 @@ export function createSnowplowTruck(
     chassisGroup.add(pipeL, pipeR);
 
     if (isTitan) {
-      // Side armored fuel tanks
       const tankGeo = new THREE.CylinderGeometry(0.22, 0.22, 1.35, 12);
       tankGeo.rotateX(Math.PI / 2);
       const tL = new THREE.Mesh(tankGeo, chromeMat);
@@ -582,25 +1159,34 @@ export function createSnowplowTruck(
       chassisGroup.add(tL, tR);
     }
 
+    const r = isTitan ? 0.52 : 0.46;
+    const w = isTitan ? 0.42 : 0.36;
+    mountWheels(r, w, r, w, isTitan ? 1.02 : 0.92, isTitan ? 1.48 : 1.25, isTitan ? [-0.72, -1.92] : [-1.12]);
+
+    hasSaltHopper = true;
+    hopperScale = isTitan ? [1.38, 1.0, 1.85] : [1.22, 1.0, 1.48];
+    hopperPos = [0, isTitan ? 1.24 : 1.16, isTitan ? -1.45 : -1.18];
+    spinnerPos = [0, 0.48, isTitan ? -2.48 : -2.02];
     beaconY = isTitan ? 2.34 : 2.13;
     beaconZ = 0.4;
+    doubleBeacon = isTitan;
     bladeZ = isTitan ? 2.86 : 2.48;
-    baseBladeScale = isTitan ? 1.24 : 1.0;
+    baseBladeScale = isTitan ? 1.26 : 1.0;
+    grilleZ = isTitan ? 2.24 : 1.98;
+    grilleY = 1.02;
   }
 
   // Grille & Headlights
-  const grilleZ = isTitan ? 2.24 : isUnimog ? 2.02 : isCoupe ? 1.76 : 1.98;
-  const grilleY = isUnimog ? 1.24 : isCoupe ? 0.82 : 1.02;
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.38, 0.1), chromeMat);
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.34, 0.1), chromeMat);
   grille.position.set(0, grilleY, grilleZ);
   chassisGroup.add(grille);
 
   const hlGeo = new THREE.CylinderGeometry(0.13, 0.13, 0.1, 14);
   hlGeo.rotateX(Math.PI / 2);
   const hlLeft = new THREE.Mesh(hlGeo, headlightMat);
-  hlLeft.position.set(-0.6, grilleY, grilleZ);
+  hlLeft.position.set(-0.58, grilleY, grilleZ);
   const hlRight = new THREE.Mesh(hlGeo, headlightMat);
-  hlRight.position.set(0.6, grilleY, grilleZ);
+  hlRight.position.set(0.58, grilleY, grilleZ);
   chassisGroup.add(hlLeft, hlRight);
 
   const headlightLeft = new THREE.SpotLight(0xffe7a8, 3.2, 18, Math.PI / 5, 0.65, 1.5);
@@ -613,26 +1199,28 @@ export function createSnowplowTruck(
   headlightRight.target.position.set(0.7, 0.1, 10.0);
   chassisGroup.add(headlightRight, headlightRight.target);
 
-  // Rear Salt Spreader Hopper + Spinner (on standard & 6x6 Titan)
-  if (!isCoupe && !isUnimog) {
+  if (hasSaltHopper) {
     const hopper = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.54, 0.95, 4), accentMat);
     hopper.rotation.y = Math.PI / 4;
-    hopper.scale.set(isTitan ? 1.38 : 1.22, 1.0, isTitan ? 1.85 : 1.48);
-    hopper.position.set(0, isTitan ? 1.24 : 1.16, isTitan ? -1.45 : -1.18);
+    hopper.scale.set(...hopperScale);
+    hopper.position.set(...hopperPos);
     hopper.castShadow = true;
     chassisGroup.add(hopper);
 
-    const hopperRim = new THREE.Mesh(new THREE.BoxGeometry(isTitan ? 1.66 : 1.48, 0.14, isTitan ? 2.15 : 1.76), steelMat);
-    hopperRim.position.set(0, isTitan ? 1.72 : 1.63, isTitan ? -1.45 : -1.18);
+    const hopperRim = new THREE.Mesh(
+      new THREE.BoxGeometry(1.22 * hopperScale[0], 0.14, 1.18 * hopperScale[2]),
+      steelMat,
+    );
+    hopperRim.position.set(hopperPos[0], hopperPos[1] + 0.48, hopperPos[2]);
     chassisGroup.add(hopperRim);
   }
 
   const saltSpinner = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.08, 12), chromeMat);
-  saltSpinner.position.set(0, 0.48, isTitan ? -2.48 : -2.02);
+  saltSpinner.position.set(...spinnerPos);
   chassisGroup.add(saltSpinner);
 
   // Roof Amber Beacon Lightbar
-  const beaconBase = new THREE.Mesh(new THREE.BoxGeometry(isTitan ? 1.25 : 0.95, 0.1, 0.28), steelMat);
+  const beaconBase = new THREE.Mesh(new THREE.BoxGeometry(doubleBeacon ? 1.25 : 0.95, 0.1, 0.28), steelMat);
   beaconBase.position.set(0, beaconY, beaconZ);
   chassisGroup.add(beaconBase);
 
@@ -647,67 +1235,13 @@ export function createSnowplowTruck(
     roughness: 0.15,
   });
   const beaconGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.18, 12), beaconMat);
-  if (isTitan) {
+  if (doubleBeacon) {
     beaconGlow.position.x = -0.4;
     const secondBeacon = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.18, 12), beaconMat);
     secondBeacon.position.x = 0.4;
     beaconPivot.add(secondBeacon);
   }
   beaconPivot.add(beaconGlow);
-
-  // Wheels (4x4 or 6x6)
-  const wheelMeshes: THREE.Object3D[] = [];
-  const wheelRadius = isUnimog ? 0.56 : isTitan ? 0.52 : isCoupe ? 0.4 : 0.46;
-  const wheelWidth = isUnimog || isTitan ? 0.42 : 0.36;
-
-  const createWheel = (): THREE.Group => {
-    const wg = new THREE.Group();
-    const tire = new THREE.Mesh(new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth, 18), tireMat);
-    tire.rotation.z = Math.PI / 2;
-    tire.castShadow = true;
-    wg.add(tire);
-
-    const hub = new THREE.Mesh(
-      new THREE.CylinderGeometry(wheelRadius * 0.54, wheelRadius * 0.54, wheelWidth + 0.03, 12),
-      isCoupe ? accentMat : chromeMat,
-    );
-    hub.rotation.z = Math.PI / 2;
-    wg.add(hub);
-
-    const lug = new THREE.Mesh(new THREE.BoxGeometry(wheelWidth + 0.05, 0.12, 0.12), steelMat);
-    wg.add(lug);
-    return wg;
-  };
-
-  const trackX = isTitan ? 1.02 : 0.92;
-  const frontZ = isTitan ? 1.48 : 1.25;
-
-  const frontLeftPivot = new THREE.Group();
-  frontLeftPivot.position.set(-trackX, wheelRadius, frontZ);
-  const flWheel = createWheel();
-  frontLeftPivot.add(flWheel);
-  chassisGroup.add(frontLeftPivot);
-  wheelMeshes.push(flWheel);
-
-  const frontRightPivot = new THREE.Group();
-  frontRightPivot.position.set(trackX, wheelRadius, frontZ);
-  const frWheel = createWheel();
-  frontRightPivot.add(frWheel);
-  chassisGroup.add(frontRightPivot);
-  wheelMeshes.push(frWheel);
-
-  const rearAxlesZ = isTitan ? [-0.72, -1.92] : [-1.12];
-  for (const rz of rearAxlesZ) {
-    const rl = createWheel();
-    rl.position.set(-trackX - 0.02, wheelRadius, rz);
-    chassisGroup.add(rl);
-    wheelMeshes.push(rl);
-
-    const rr = createWheel();
-    rr.position.set(trackX + 0.02, wheelRadius, rz);
-    chassisGroup.add(rr);
-    wheelMeshes.push(rr);
-  }
 
   // Articulated Curved V-Plow Blade & Expandable Wings
   const bladeGroup = new THREE.Group();
@@ -757,14 +1291,14 @@ export function createSnowplowTruck(
   bladeGroup.add(wingRight);
 
   const setBladeLevel = (level: number) => {
-    const wingExt = (level - 1) * 0.24;
+    const wingExt = (level - 1) * 0.22;
     wingLeft.visible = level > 1;
     wingRight.visible = level > 1;
-    wingLeft.scale.x = 0.55 + (level - 1) * 0.24;
-    wingRight.scale.x = 0.55 + (level - 1) * 0.24;
+    wingLeft.scale.x = 0.55 + (level - 1) * 0.22;
+    wingRight.scale.x = 0.55 + (level - 1) * 0.22;
     wingLeft.position.set(-1.3 - wingExt * 0.85, 0.48, -0.14);
     wingRight.position.set(1.3 + wingExt * 0.85, 0.48, -0.14);
-    bladeGroup.scale.x = baseBladeScale * (1 + (level - 1) * 0.07);
+    bladeGroup.scale.x = baseBladeScale * (1 + (level - 1) * 0.065);
   };
   setBladeLevel(1);
 
@@ -1134,44 +1668,82 @@ export function createPineTreesInstanced(trees: TreePlacement[]): THREE.Group {
   return group;
 }
 
-export function createSnowdriftMesh(): THREE.Group {
+export function createSnowdriftMesh(isGolden = false): THREE.Group {
   const g = new THREE.Group();
   const snowMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f9ff,
-    roughness: 0.85,
-    metalness: 0.02,
+    color: isGolden ? 0xfff3d6 : 0xf4f9ff,
+    roughness: 0.82,
+    metalness: isGolden ? 0.12 : 0.02,
     flatShading: true,
   });
   const sparkleMat = new THREE.MeshStandardMaterial({
-    color: 0xbae6fd,
-    emissive: 0x38bdf8,
-    emissiveIntensity: 0.55,
-    roughness: 0.3,
+    color: isGolden ? 0xfef08a : 0xbae6fd,
+    emissive: isGolden ? 0xf59e0b : 0x38bdf8,
+    emissiveIntensity: isGolden ? 1.15 : 0.55,
+    roughness: 0.25,
   });
 
   // 3-lobe sculpted snowdrift pile
-  const main = new THREE.Mesh(new THREE.DodecahedronGeometry(1.05, 1), snowMat);
+  const scaleMul = isGolden ? 1.18 : 1.0;
+  const main = new THREE.Mesh(new THREE.DodecahedronGeometry(1.05 * scaleMul, 1), snowMat);
   main.scale.set(1.25, 0.62, 1.05);
   main.position.y = 0.45;
   main.castShadow = true;
   g.add(main);
 
-  const side1 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.7, 1), snowMat);
+  const side1 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.7 * scaleMul, 1), snowMat);
   side1.scale.set(1.1, 0.55, 0.9);
   side1.position.set(0.72, 0.32, 0.25);
   side1.castShadow = true;
   g.add(side1);
 
-  const side2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.62, 1), snowMat);
+  const side2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.62 * scaleMul, 1), snowMat);
   side2.scale.set(0.95, 0.52, 1.05);
   side2.position.set(-0.68, 0.28, -0.2);
   side2.castShadow = true;
   g.add(side2);
 
-  // Subtle ice-crystal topper so bonus snowdrifts are unmistakable
-  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), sparkleMat);
-  crystal.position.set(0, 1.32, 0);
+  // Ice-crystal or Golden star-gem topper
+  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(isGolden ? 0.42 : 0.28, 0), sparkleMat);
+  crystal.position.set(0, isGolden ? 1.48 : 1.32, 0);
   g.add(crystal);
+
+  return g;
+}
+
+export function createOverdriveCrateMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const baseMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.35,
+    metalness: 0.72,
+  });
+  const coreMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 1.5,
+    roughness: 0.2,
+  });
+  const ringMat = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.95,
+    roughness: 0.25,
+  });
+
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.72, 1.15), baseMat);
+  crate.position.y = 0.42;
+  crate.castShadow = true;
+  g.add(crate);
+
+  const canister = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 1.05, 12), coreMat);
+  canister.position.y = 0.75;
+  g.add(canister);
+
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.08, 8, 20), ringMat);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = 1.28;
+  g.add(ring);
 
   return g;
 }

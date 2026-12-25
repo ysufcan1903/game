@@ -1,8 +1,10 @@
 import React from 'react';
+import { CareerStats, getDriverRank } from '../game/types';
 
 interface TitleOverlayProps {
   highestShift: number;
   coins: number;
+  stats: CareerStats;
   onStart: () => void;
   onOpenShop: () => void;
 }
@@ -10,9 +12,12 @@ interface TitleOverlayProps {
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   highestShift,
   coins,
+  stats,
   onStart,
   onOpenShop,
 }) => {
+  const rank = getDriverRank(stats);
+
   return (
     <div className="absolute inset-0 z-20 flex items-center pointer-events-none">
       {/* Calm left-side atmospheric scrim so 3D village remains alive on the right */}
@@ -40,7 +45,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </svg>
           <div>
             <p className="text-xs font-medium tracking-wider text-amber-300/90">
-              Frostcrest Mountain Village
+              Frostcrest Mountain Village · {rank.title}
             </p>
             <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-none mt-1">
               Frostcrest Plow
@@ -49,7 +54,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </div>
 
         <p className="text-sm sm:text-lg text-slate-200/90 leading-relaxed max-w-md">
-          Carve fresh morning powder across alpine streets, chain sideways drift combos around the town square, and upgrade your rig at the garage.
+          Carve fresh morning powder across alpine streets, chain sideways drift combos, grab Cryo Overdrive crates, and unlock 14 snowplow rigs.
         </p>
 
         <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -61,23 +66,21 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             {highestShift > 1 ? `Start Shift ${highestShift}` : 'Start Morning Shift'}
           </button>
 
-          {(coins > 0 || highestShift > 1) && (
-            <button
-              type="button"
-              onClick={onOpenShop}
-              className="px-5 py-3.5 min-h-[48px] rounded-xl bg-[#1a2638] hover:bg-[#233249] border border-white/15 text-slate-100 font-semibold text-sm transition-colors duration-150 cursor-pointer whitespace-nowrap"
-            >
-              Garage Shop · ${coins.toLocaleString()}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onOpenShop}
+            className="px-5 py-3.5 min-h-[48px] rounded-xl bg-[#1a2638] hover:bg-[#233249] border border-white/15 text-slate-100 font-semibold text-sm transition-colors duration-150 cursor-pointer whitespace-nowrap"
+          >
+            Garage Shop · ${coins.toLocaleString()}
+          </button>
         </div>
 
         {/* Single flat control-hint line */}
         <p className="text-xs sm:text-sm text-slate-300/80 font-mono-num pt-1 hidden sm:block">
-          WASD / Arrows Drive · Space Drift · Shift Boost · B Shop · Esc Pause
+          WASD / Arrows Drive · Space Drift · Shift Boost · H Horn · B Shop · Esc Pause
         </p>
         <p className="text-xs text-slate-300/80 pt-1 sm:hidden">
-          On-screen steering &amp; drift pedals · Tap Shop anytime
+          Hold Gas + Steer to drive · Tap Pause or Shop at top-right anytime
         </p>
       </div>
     </div>

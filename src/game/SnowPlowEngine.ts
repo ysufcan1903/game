@@ -6,6 +6,7 @@ import {
   createAlpineBuilding,
   createContactShadowTexture,
   createOuterValleyBackdrop,
+  createOverdriveCrateMesh,
   createPineTreesInstanced,
   createSnowdriftMesh,
   createSnowplowTruck,
@@ -19,6 +20,7 @@ import { SnowField } from './snowField';
 import {
   GARAGE_PAD,
   ObstacleCollider,
+  SNOW_WORLD_SPAN,
   TOWN_BRIDGES,
   TOWN_BUILDINGS,
   TOWN_LAMPS,
@@ -31,12 +33,14 @@ import {
   GameScreen,
   PersistentSave,
   ShiftConfig,
+  ShiftMission,
   TRUCK_PAINTS,
   UPGRADE_DEFINITIONS,
   UpgradeKey,
   VEHICLES,
   VehicleDefinition,
   VehicleId,
+  createDefaultSave,
   getShiftConfig,
   getUpgradeCost,
   loadSave,
@@ -82,7 +86,16 @@ interface BonusDrift {
   x: number;
   z: number;
   collected: boolean;
+  isGolden: boolean;
   bobPhase: number;
+}
+
+interface OverdriveCrate {
+  mesh: THREE.Group;
+  x: number;
+  z: number;
+  collected: boolean;
+  phase: number;
 }
 
 function detectSoftwareWebGL(): boolean {
@@ -120,7 +133,9 @@ export class SnowPlowEngine {
 
   private colliders: ObstacleCollider[] = [];
   private bonusDrifts: BonusDrift[] = [];
+  private overdriveCrates: OverdriveCrate[] = [];
   private driftGroup = new THREE.Group();
+  private crateGroup = new THREE.Group();
   private garageRing!: THREE.Mesh;
 
   // Particle pools
@@ -139,6 +154,7 @@ export class SnowPlowEngine {
   private shiftEndHandled = false;
   private lastShiftBonus = 0;
   private lastShiftPerfection = false;
+  private targetMilestoneShown = false;
 
   // Vehicle physics state
   private posX = -22;
@@ -153,17 +169,29 @@ export class SnowPlowEngine {
   private squashY = 1;
   private boostCharge = 100;
   private isBoosting = false;
+  private overdriveRemaining = 0;
   private isDrifting = false;
   private wasDrifting = false;
   private hitstopTimer = 0;
   private shakeIntensity = 0;
 
-  // Combo state
+  // Combo, Missions & Event Banner state
   private comboMultiplier = 1;
   private comboPoints = 0;
   private comboTimer = 0;
-  private readonly comboMaxTime = 2.6;
+  private comboMaxTime = 2.6;
   private comboChimeStep = 0;
+  private missions: ShiftMission[] = [];
+  private cellsClearedInShift = 0;
+  private cratesCollectedInShift = 0;
+  private maxComboInShift = 1;
+  private eventBanner: string | null = null;
+  private eventBannerTimer = 0;
+
+  // Offscreen mini-map buffer
+  private radarBufferCanvas: HTMLCanvasElement;
+  private radarBufferCtx: CanvasRenderingContext2D;
+  private radarImgData: ImageData;
 
   // Camera damping state
   private camTargetX = -12;
@@ -203,6 +231,12 @@ export class SnowPlowEngine {
     this.save = loadSave();
     this.audio.setMuted(this.save.muted);
     this.shiftConfig = getShiftConfig(this.save.highestShift);
+
+    this.radarBufferCanvas = document.createElement('canvas');
+    this.radarBufferCanvas.width = 80;
+    this.radarBufferCanvas.height = 80;
+    this.radarBufferCtx = this.radarBufferCanvas.getContext('2d')!;
+    this.radarImgData = this.radarBufferCtx.createImageData(80, 80);
 
     this.boundKeyDown = this.handleKeyDown.bind(this);
     this.boundKeyUp = this.handleKeyUp.bind(this);
@@ -332,8 +366,9 @@ export class SnowPlowEngine {
     this.garageRing.position.set(GARAGE_PAD.x, 0.07, GARAGE_PAD.z);
     this.scene.add(this.garageRing);
 
-    // Bonus snowdrifts container
+    // Bonus snowdrifts & Overdrive crates containers
     this.scene.add(this.driftGroup);
+    this.scene.add(this.crateGroup);
 
     // Hero Snowplow Truck
     this.contactShadowTex = createContactShadowTexture();
@@ -439,12 +474,76 @@ export class SnowPlowEngine {
     this.scene.add(this.smokeInst);
   }
 
+  private showBanner(text: string, duration = 2.4): void {
+    this.eventBanner = text;
+    this.eventBannerTimer = duration;
+  }
+
+  private buildShiftMissions(shiftNum: number, driftTotal: number, crateTotal: number): ShiftMission[] {
+    const rewardBase = Math.round(55 * this.shiftConfig.payoutMultiplier);
+    const driftGoal = Math.min(driftTotal, Math.max(4, Math.round(driftTotal * 0.55)));
+    const comboGoal = Math.min(5.0, Number((2.2 + Math.min(5, shiftNum - 1) * 0.35).toFixed(1)));
+    const clearGoal = Math.min(95, this.shiftConfig.targetPercent + 8);
+    const crateGoal = Math.min(crateTotal, 2);
+
+    const pool: ShiftMission[] = [
+      {
+        id: 'drifts',
+        label: `Smash ${driftGoal} Snowdrifts`,
+        current: 0,
+        target: driftGoal,
+        rewardCoins: rewardBase,
+        completed: false,
+      },
+      {
+        id: 'combo',
+        label: `Hit x${comboGoal.toFixed(1)} Drift Combo`,
+        current: 1,
+        target: comboGoal,
+        rewardCoins: Math.round(rewardBase * 1.15),
+        completed: false,
+      },
+      {
+        id: 'clear',
+        label: `Clear ${clearGoal}% of Roads`,
+        current: 0,
+        target: clearGoal,
+        rewardCoins: Math.round(rewardBase * 1.3),
+        completed: false,
+      },
+      {
+        id: 'crates',
+        label: `Grab ${crateGoal} Overdrive Crates`,
+        current: 0,
+        target: crateGoal,
+        rewardCoins: rewardBase,
+        completed: false,
+      },
+    ];
+
+    // Rotate 3 missions cleanly per shift
+    const offset = (shiftNum - 1) % pool.length;
+    return [
+      pool[offset % pool.length],
+      pool[(offset + 1) % pool.length],
+      pool[(offset + 2) % pool.length],
+    ];
+  }
+
   private setupShift(shiftNum: number, resetCamera: boolean): void {
     this.shiftConfig = getShiftConfig(shiftNum);
-    this.timeRemaining = this.shiftConfig.durationSec;
+    const extraTime = (this.save.upgrades.shiftClock - 1) * 8;
+    this.timeRemaining = this.shiftConfig.durationSec + extraTime;
     this.shiftEndHandled = false;
     this.lastShiftBonus = 0;
     this.lastShiftPerfection = false;
+    this.targetMilestoneShown = false;
+    this.overdriveRemaining = 0;
+    this.cellsClearedInShift = 0;
+    this.cratesCollectedInShift = 0;
+    this.maxComboInShift = 1;
+    this.eventBanner = null;
+    this.eventBannerTimer = 0;
 
     // Atmosphere & lighting for this shift
     (this.scene.background as THREE.Color).set(this.shiftConfig.skyHex);
@@ -455,22 +554,32 @@ export class SnowPlowEngine {
     this.hemiLight.groundColor.set(this.shiftConfig.hemiGroundHex);
     this.hemiLight.intensity = this.shiftConfig.hemiIntensity;
 
-    const nightFactor = shiftNum % 4 === 3 || shiftNum % 4 === 0 ? 1.55 : 0.7;
+    const nightFactor = shiftNum % 3 === 0 ? 1.55 : 0.75;
     this.truck.headlightLeft.intensity = 3.2 * nightFactor;
     this.truck.headlightRight.intensity = 3.2 * nightFactor;
 
     // Snow grid reset
     this.snowField.resetForShift(this.shiftConfig.snowDepth);
 
-    // Clear old bonus drifts and spawn fresh ones
+    // Clear old bonus drifts & crates
     while (this.driftGroup.children.length > 0) {
-      const child = this.driftGroup.children[0];
-      this.driftGroup.remove(child);
+      this.driftGroup.remove(this.driftGroup.children[0]);
+    }
+    while (this.crateGroup.children.length > 0) {
+      this.crateGroup.remove(this.crateGroup.children[0]);
     }
     this.bonusDrifts = [];
-    const driftCoords = generateDriftPositions(this.shiftConfig.driftCount, shiftNum);
-    for (const c of driftCoords) {
-      const mesh = createSnowdriftMesh();
+    this.overdriveCrates = [];
+
+    const totalSpawns =
+      this.shiftConfig.driftCount + this.shiftConfig.goldenDriftCount + this.shiftConfig.overdriveCrateCount;
+    const allCoords = generateDriftPositions(totalSpawns, shiftNum);
+    const driftCoords = allCoords.slice(0, this.shiftConfig.driftCount + this.shiftConfig.goldenDriftCount);
+    const crateCoords = allCoords.slice(driftCoords.length);
+
+    driftCoords.forEach((c, idx) => {
+      const isGolden = idx < this.shiftConfig.goldenDriftCount;
+      const mesh = createSnowdriftMesh(isGolden);
       mesh.position.set(c.x, 0.12, c.z);
       this.driftGroup.add(mesh);
       this.bonusDrifts.push({
@@ -478,9 +587,29 @@ export class SnowPlowEngine {
         x: c.x,
         z: c.z,
         collected: false,
+        isGolden,
         bobPhase: Math.random() * Math.PI * 2,
       });
-    }
+    });
+
+    crateCoords.forEach((c) => {
+      const mesh = createOverdriveCrateMesh();
+      mesh.position.set(c.x, 0.08, c.z);
+      this.crateGroup.add(mesh);
+      this.overdriveCrates.push({
+        mesh,
+        x: c.x,
+        z: c.z,
+        collected: false,
+        phase: Math.random() * Math.PI * 2,
+      });
+    });
+
+    this.missions = this.buildShiftMissions(
+      shiftNum,
+      this.bonusDrifts.length,
+      this.overdriveCrates.length,
+    );
 
     // Place truck right outside the Plow Garage facing onto the road
     this.posX = -22;
@@ -500,6 +629,7 @@ export class SnowPlowEngine {
     this.comboPoints = 0;
     this.comboTimer = 0;
     this.comboChimeStep = 0;
+    this.comboMaxTime = 2.6 + (this.save.upgrades.driftMagnet - 1) * 0.4;
 
     this.truck.root.position.set(this.posX, 0, this.posZ);
     this.truck.root.rotation.y = this.heading;
@@ -654,23 +784,8 @@ export class SnowPlowEngine {
 
   public resetCareerProgress(): void {
     const muted = this.save.muted;
-    this.save = {
-      coins: 0,
-      totalCoinsEarned: 0,
-      highestShift: 1,
-      upgrades: {
-        bladeWidth: 1,
-        enginePower: 1,
-        driftTires: 1,
-        saltSpreader: 1,
-        turboBoost: 1,
-      },
-      selectedPaint: 'alpine-red',
-      unlockedPaints: ['alpine-red'],
-      selectedVehicle: 'alpine-rig',
-      unlockedVehicles: ['alpine-rig'],
-      muted,
-    };
+    this.save = createDefaultSave();
+    this.save.muted = muted;
     this.rebuildTruckRig();
     persistSave(this.save);
     this.startNewShift(1);
@@ -682,6 +797,7 @@ export class SnowPlowEngine {
       upgrades: { ...this.save.upgrades },
       unlockedPaints: [...this.save.unlockedPaints],
       unlockedVehicles: [...this.save.unlockedVehicles],
+      stats: { ...this.save.stats },
     };
   }
 
@@ -746,6 +862,8 @@ export class SnowPlowEngine {
   public honkHorn(): void {
     this.audio.ensureStarted();
     this.audio.playHorn();
+    this.squashY = 0.91;
+    this.spawnSprayBurst(this.posX, 0.85, this.posZ, 10, false);
   }
 
   private handleKeyUp(e: KeyboardEvent): void {
@@ -856,12 +974,53 @@ export class SnowPlowEngine {
         bd.mesh.children[bd.mesh.children.length - 1].rotation.y += dt * 2.1;
       }
     }
+    for (const cr of this.overdriveCrates) {
+      if (!cr.collected) {
+        cr.mesh.children[cr.mesh.children.length - 1].rotation.z += dt * 2.4;
+      }
+    }
+  }
+
+  private updateMissions(clearedPct: number, driftsSmashed: number): void {
+    for (const m of this.missions) {
+      if (m.completed) continue;
+      if (m.id === 'drifts') m.current = driftsSmashed;
+      else if (m.id === 'combo') m.current = Number(this.maxComboInShift.toFixed(1));
+      else if (m.id === 'clear') m.current = Math.round(clearedPct);
+      else if (m.id === 'crates') m.current = this.cratesCollectedInShift;
+
+      if (m.current >= m.target) {
+        m.completed = true;
+        this.addCoins(m.rewardCoins);
+        this.audio.playComboBank(3.5);
+        this.showBanner(`Contract Complete: ${m.label} (+$${m.rewardCoins})`, 2.6);
+      }
+    }
   }
 
   private stepGameplay(dt: number): void {
+    // Event banner timer
+    if (this.eventBannerTimer > 0) {
+      this.eventBannerTimer -= dt;
+      if (this.eventBannerTimer <= 0) {
+        this.eventBanner = null;
+      }
+    }
+
+    // Overdrive timer
+    if (this.overdriveRemaining > 0) {
+      this.overdriveRemaining = Math.max(0, this.overdriveRemaining - dt);
+    }
+
     // Shift clock countdown
     this.timeRemaining = Math.max(0, this.timeRemaining - dt);
     const clearedPct = this.snowField.getClearedPercent();
+
+    if (!this.targetMilestoneShown && clearedPct >= this.shiftConfig.targetPercent) {
+      this.targetMilestoneShown = true;
+      this.audio.playComboBank(3.2);
+      this.showBanner('Target Cleared! Keep plowing for 100% Perfection Bonus', 3.0);
+    }
 
     if (clearedPct >= 99.4 && !this.shiftEndHandled) {
       this.finishShift(true, true);
@@ -894,22 +1053,30 @@ export class SnowPlowEngine {
     const bladeLvl = this.save.upgrades.bladeWidth;
     const saltLvl = this.save.upgrades.saltSpreader;
     const turboLvl = this.save.upgrades.turboBoost;
+    const magnetLvl = this.save.upgrades.driftMagnet;
+    const heatLvl = this.save.upgrades.heatedChassis;
+    const inOverdrive = this.overdriveRemaining > 0;
 
-    const maxSpeed = (16.5 + (engineLvl - 1) * 2.4) * vehicle.speedMult;
-    const accelRate = (24 + (engineLvl - 1) * 4.5) * vehicle.speedMult;
-    const bladeHalfWidth = 1.42 + (bladeLvl - 1) * 0.28 + vehicle.bladeBonusMeters * 0.5;
+    this.comboMaxTime = 2.6 + (magnetLvl - 1) * 0.4;
+
+    const overdriveSpeedMult = inOverdrive ? 1.24 : 1.0;
+    const maxSpeed = (16.5 + (engineLvl - 1) * 2.2) * vehicle.speedMult * overdriveSpeedMult;
+    const accelRate = (24 + (engineLvl - 1) * 4.2) * vehicle.speedMult * overdriveSpeedMult;
+    const bladeHalfWidth = 1.42 + (bladeLvl - 1) * 0.28 + vehicle.bladeBonusMeters * 0.5 + (inOverdrive ? 0.35 : 0);
 
     // Turbo boost handling
-    if (wantBoost && this.boostCharge > 2 && throttle >= 0) {
+    if (wantBoost && (this.boostCharge > 2 || inOverdrive) && throttle >= 0) {
       this.isBoosting = true;
-      this.boostCharge = Math.max(0, this.boostCharge - dt * 34);
+      if (!inOverdrive) {
+        this.boostCharge = Math.max(0, this.boostCharge - dt * 34);
+      }
     } else {
       this.isBoosting = false;
       const recharge = 12 + (turboLvl - 1) * 4.5;
       this.boostCharge = Math.min(100, this.boostCharge + dt * recharge);
     }
 
-    const boostMult = this.isBoosting ? 1.42 + (turboLvl - 1) * 0.14 : 1.0;
+    const boostMult = this.isBoosting || inOverdrive ? 1.42 + (turboLvl - 1) * 0.14 : 1.0;
 
     // Vehicle forward/right axes
     const fx = Math.sin(this.heading);
@@ -921,11 +1088,14 @@ export class SnowPlowEngine {
     let forwardSpeed = this.vx * fx + this.vz * fz;
     let lateralSpeed = this.vx * rx + this.vz * rz;
 
-    // Snow resistance slows the truck slightly unless engine or crawler is upgraded
+    // Snow resistance reduced by engine, heatedChassis, and vehicle crawler/hover spec
     const noseX = this.posX + fx * 2.45;
     const noseZ = this.posZ + fz * 2.45;
     const snowAhead = this.snowField.getSnowAtWorld(noseX, noseZ);
-    const snowDrag = snowAhead * Math.max(0.04, (0.24 - (engineLvl - 1) * 0.035) * vehicle.snowDragMult);
+    const heatDragFactor = Math.max(0.25, 1 - (heatLvl - 1) * 0.18);
+    const snowDrag =
+      snowAhead *
+      Math.max(0.0, (0.24 - (engineLvl - 1) * 0.032) * vehicle.snowDragMult * heatDragFactor);
 
     // Apply throttle & braking
     if (throttle > 0) {
@@ -940,7 +1110,7 @@ export class SnowPlowEngine {
       forwardSpeed *= Math.exp(-3.4 * dt);
     }
 
-    if (this.isBoosting && throttle === 0) {
+    if ((this.isBoosting || inOverdrive) && throttle === 0 && !handbrake) {
       forwardSpeed += accelRate * 0.9 * boostMult * dt;
     }
 
@@ -949,12 +1119,12 @@ export class SnowPlowEngine {
     forwardSpeed = Math.max(-capSpeed * 0.45, Math.min(capSpeed, forwardSpeed));
 
     // Steering & Drift Dynamics
-    const speedFactor = Math.min(1, Math.hypot(this.vx, this.vz) / 4.2);
+    const speedFactor = Math.min(1, Math.hypot(this.vx, this.vz) / 4.0);
     const reverseSign = forwardSpeed >= -0.4 ? 1 : -1;
-    const baseTurnRate = 2.65 + (tireLvl - 1) * 0.18;
+    const baseTurnRate = (2.65 + (tireLvl - 1) * 0.18) * vehicle.turnMult;
     const driftTurnBonus = handbrake ? 1.38 : 1.0;
 
-    if (Math.abs(steerInput) > 0.01 && speedFactor > 0.05) {
+    if (Math.abs(steerInput) > 0.01 && speedFactor > 0.04) {
       this.heading += steerInput * baseTurnRate * driftTurnBonus * speedFactor * reverseSign * dt;
     }
 
@@ -1049,7 +1219,7 @@ export class SnowPlowEngine {
     }
     this.wasDrifting = this.isDrifting;
 
-    // Plow Snow along front blade & Salt behind rear axle
+    // Plow Snow along front blade & Salt behind rear axle & Heated Chassis aura
     const bladeX = this.posX + nfx * 2.55;
     const bladeZ = this.posZ + nfz * 2.55;
     const rearX = this.posX - nfx * 1.85;
@@ -1063,10 +1233,12 @@ export class SnowPlowEngine {
       nfx,
       nfz,
       bladeHalfWidth,
-      saltLvl,
+      saltLvl + (inOverdrive ? 1 : 0),
       rearX,
       rearZ,
+      heatLvl + (inOverdrive ? 2 : 0),
     );
+    this.cellsClearedInShift += clearRes.cellsCleared;
 
     this.snowField.decaySalt(dt);
 
@@ -1076,37 +1248,79 @@ export class SnowPlowEngine {
       this.snowField.stampTireTrack(rearX - nrx * 0.9, rearZ - nrz * 0.9, 0.4);
     }
 
-    // Check bonus snowdrift smashing
+    // Magnet pickup bonus radius
+    const magnetBonus = (magnetLvl - 1) * 0.7;
+
+    // Check bonus snowdrift smashing (Standard & Golden Super-Drifts)
+    let smashedCount = 0;
     for (const bd of this.bonusDrifts) {
-      if (bd.collected) continue;
+      if (bd.collected) {
+        smashedCount++;
+        continue;
+      }
       bd.bobPhase += dt * 3;
-      bd.mesh.children[bd.mesh.children.length - 1].rotation.y += dt * 2.4;
+      bd.mesh.children[bd.mesh.children.length - 1].rotation.y += dt * (bd.isGolden ? 3.5 : 2.4);
       const distToBlade = Math.hypot(bladeX - bd.x, bladeZ - bd.z);
       const distToBody = Math.hypot(this.posX - bd.x, this.posZ - bd.z);
-      if (distToBlade < bladeHalfWidth + 1.2 || distToBody < 2.2) {
+      if (distToBlade < bladeHalfWidth + 1.2 + magnetBonus || distToBody < 2.2 + magnetBonus) {
         bd.collected = true;
+        smashedCount++;
         bd.mesh.visible = false;
-        this.hitstopTimer = 0.038;
-        this.shakeIntensity = Math.min(0.85, this.shakeIntensity + 0.45);
-        this.squashY = 0.84;
-        this.timeRemaining += 3.5;
-        this.boostCharge = Math.min(100, this.boostCharge + 28);
+        this.save.stats.driftsSmashed += 1;
+        this.hitstopTimer = bd.isGolden ? 0.05 : 0.036;
+        this.shakeIntensity = Math.min(0.9, this.shakeIntensity + (bd.isGolden ? 0.65 : 0.42));
+        this.squashY = 0.82;
+        this.timeRemaining += bd.isGolden ? 5.5 : 3.5;
+        this.boostCharge = Math.min(100, this.boostCharge + (bd.isGolden ? 45 : 28));
 
+        const baseGold = bd.isGolden ? 105 : 35;
         const bonusCoins = Math.round(
-          (35 + (saltLvl - 1) * 8) * this.shiftConfig.payoutMultiplier * Math.max(1, this.comboMultiplier),
+          (baseGold + (saltLvl - 1) * 8) *
+            this.shiftConfig.payoutMultiplier *
+            vehicle.coinMult *
+            Math.max(1, this.comboMultiplier),
         );
         this.addCoins(bonusCoins);
         this.comboTimer = this.comboMaxTime;
-        this.comboMultiplier = Math.min(6.0, Number((this.comboMultiplier + 0.5).toFixed(1)));
+        this.comboMultiplier = Math.min(6.0, Number((this.comboMultiplier + (bd.isGolden ? 0.9 : 0.5)).toFixed(1)));
+        this.maxComboInShift = Math.max(this.maxComboInShift, this.comboMultiplier);
+        this.save.stats.bestCombo = Math.max(this.save.stats.bestCombo, this.comboMultiplier);
         this.comboPoints += bonusCoins;
 
-        this.spawnSprayBurst(bd.x, 0.65, bd.z, 26, true);
+        this.spawnSprayBurst(bd.x, 0.65, bd.z, bd.isGolden ? 36 : 24, true);
         this.audio.playDriftSmash();
+        if (bd.isGolden) {
+          this.showBanner(`Golden Super-Drift! +$${bonusCoins} & +5.5s`, 2.1);
+        }
+      }
+    }
+
+    // Check Overdrive Nitro Crates
+    for (const cr of this.overdriveCrates) {
+      if (cr.collected) continue;
+      cr.phase += dt * 3;
+      const ring = cr.mesh.children[cr.mesh.children.length - 1];
+      ring.rotation.z += dt * 2.8;
+      ring.position.y = 1.25 + Math.sin(cr.phase) * 0.12;
+      const dist = Math.hypot(this.posX - cr.x, this.posZ - cr.z);
+      if (dist < 2.3 + magnetBonus || Math.hypot(bladeX - cr.x, bladeZ - cr.z) < bladeHalfWidth + 1.1) {
+        cr.collected = true;
+        cr.mesh.visible = false;
+        this.cratesCollectedInShift++;
+        this.save.stats.cratesCollected += 1;
+        this.overdriveRemaining = 6.5;
+        this.boostCharge = 100;
+        this.squashY = 0.85;
+        this.shakeIntensity = Math.min(0.8, this.shakeIntensity + 0.35);
+        this.spawnSprayBurst(cr.x, 0.8, cr.z, 24, true);
+        this.audio.playUpgradePurchase();
+        this.showBanner('CRYO OVERDRIVE! 6.5s Turbo Melt & 1.5x Coins', 2.4);
       }
     }
 
     // Combo & Coin calculation from plowed snow
-    const saltBonusMult = (1 + (saltLvl - 1) * 0.22) * vehicle.coinMult;
+    const overdriveCoinMult = inOverdrive ? 1.5 : 1.0;
+    const saltBonusMult = (1 + (saltLvl - 1) * 0.22) * vehicle.coinMult * overdriveCoinMult;
     const tireComboBonus = (1 + (tireLvl - 1) * 0.25) * vehicle.driftComboMult;
 
     if (clearRes.cellsCleared > 0 || this.isDrifting) {
@@ -1115,6 +1329,8 @@ export class SnowPlowEngine {
         const rate = (this.isDrifting ? 0.042 : 0.012) * tireComboBonus;
         const prevStep = Math.floor(this.comboMultiplier * 2);
         this.comboMultiplier = Math.min(6.0, Number((this.comboMultiplier + clearRes.cellsCleared * rate).toFixed(2)));
+        this.maxComboInShift = Math.max(this.maxComboInShift, this.comboMultiplier);
+        this.save.stats.bestCombo = Math.max(this.save.stats.bestCombo, this.comboMultiplier);
         const nextStep = Math.floor(this.comboMultiplier * 2);
         if (nextStep > prevStep) {
           this.comboChimeStep++;
@@ -1126,7 +1342,6 @@ export class SnowPlowEngine {
         this.comboPoints += multipliedCoins;
         this.addCoins(multipliedCoins);
       } else if (this.isDrifting && this.comboTimer > 0) {
-        // Keep combo alive slightly while drifting between snow patches
         this.comboTimer = Math.min(this.comboMaxTime, this.comboTimer + dt * 0.35);
       }
     }
@@ -1143,6 +1358,8 @@ export class SnowPlowEngine {
         this.comboChimeStep = 0;
       }
     }
+
+    this.updateMissions(clearedPct, smashedCount);
 
     // Visual Snow Spray from blade & rear tires
     if (clearRes.cellsCleared > 0 && totalSpeed > 2.2) {
@@ -1241,14 +1458,16 @@ export class SnowPlowEngine {
     this.audio.updateContinuous(false, 0, 0, 0, false);
 
     if (passed) {
-      const baseBonus = Math.round(90 * this.shiftConfig.payoutMultiplier);
-      const perfBonus = perfection ? Math.round(110 * this.shiftConfig.payoutMultiplier) : 0;
+      const clockBonusMult = 1 + (this.save.upgrades.shiftClock - 1) * 0.15;
+      const baseBonus = Math.round(90 * this.shiftConfig.payoutMultiplier * clockBonusMult);
+      const perfBonus = perfection ? Math.round(110 * this.shiftConfig.payoutMultiplier * clockBonusMult) : 0;
       const totalBonus = baseBonus + perfBonus;
       this.lastShiftBonus = totalBonus;
       this.lastShiftPerfection = perfection;
       this.save.coins += totalBonus;
       this.save.totalCoinsEarned += totalBonus;
       this.save.highestShift = Math.max(this.save.highestShift, this.shiftConfig.shiftNumber + 1);
+      this.save.stats.shiftsCompleted += 1;
       persistSave(this.save);
       this.audio.playShiftComplete();
       this.screen = 'shiftComplete';
@@ -1435,6 +1654,63 @@ export class SnowPlowEngine {
     this.camera.lookAt(this.camTargetX + shakeX, 0.4 + shakeY, this.camTargetZ);
   }
 
+  public drawMiniMap(ctx: CanvasRenderingContext2D, size: number): void {
+    const bufSize = 80;
+    this.snowField.fillRadarPixels(this.radarImgData.data, bufSize);
+    this.radarBufferCtx.putImageData(this.radarImgData, 0, 0);
+
+    ctx.clearRect(0, 0, size, size);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.radarBufferCanvas, 0, 0, size, size);
+
+    const toRadar = (w: number) => ((w / SNOW_WORLD_SPAN) + 0.5) * size;
+
+    // Garage pad marker
+    const gx = toRadar(GARAGE_PAD.x);
+    const gz = toRadar(GARAGE_PAD.z);
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(gx, gz, Math.max(3, size * 0.05), 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Uncollected snowdrifts
+    for (const bd of this.bonusDrifts) {
+      if (bd.collected) continue;
+      ctx.fillStyle = bd.isGolden ? '#fbbf24' : '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(toRadar(bd.x), toRadar(bd.z), bd.isGolden ? 2.6 : 1.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Overdrive crates
+    for (const cr of this.overdriveCrates) {
+      if (cr.collected) continue;
+      const cx = toRadar(cr.x);
+      const cz = toRadar(cr.z);
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillRect(cx - 2.2, cz - 2.2, 4.4, 4.4);
+    }
+
+    // Player truck triangle
+    const px = toRadar(this.posX);
+    const pz = toRadar(this.posZ);
+    ctx.save();
+    ctx.translate(px, pz);
+    ctx.rotate(-this.heading + Math.PI);
+    ctx.fillStyle = '#f59e0b';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(0, -4.5);
+    ctx.lineTo(3.4, 3.6);
+    ctx.lineTo(-3.4, 3.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private pushHudSnapshot(force: boolean): void {
     const now = performance.now();
     if (!force && now - this.lastHudPush < 70) return;
@@ -1442,6 +1718,7 @@ export class SnowPlowEngine {
 
     const nearGarage = Math.hypot(this.posX - GARAGE_PAD.x, this.posZ - GARAGE_PAD.z) <= GARAGE_PAD.radius + 1.1;
     const driftsSmashed = this.bonusDrifts.filter((d) => d.collected).length;
+    const activeVehicle = this.getActiveVehicleDef();
 
     this.onHudUpdate({
       screen: this.screen,
@@ -1458,6 +1735,7 @@ export class SnowPlowEngine {
       isDrifting: this.isDrifting,
       boostCharge: Math.round(this.boostCharge),
       isBoosting: this.isBoosting,
+      overdriveRemaining: Number(this.overdriveRemaining.toFixed(1)),
       speedKmh: Math.round(Math.hypot(this.vx, this.vz) * 3.1),
       nearGarage,
       driftsSmashed,
@@ -1465,6 +1743,9 @@ export class SnowPlowEngine {
       lastShiftBonus: this.lastShiftBonus,
       lastShiftPerfection: this.lastShiftPerfection,
       muted: this.save.muted,
+      missions: this.missions.map((m) => ({ ...m })),
+      eventBanner: this.eventBanner,
+      activeVehicleName: activeVehicle.name,
     });
   }
 

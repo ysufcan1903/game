@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Zap, Sparkles } from 'lucide-react';
 
 export interface TouchInputPayload {
@@ -11,13 +11,17 @@ export interface TouchInputPayload {
 interface TouchControlsProps {
   onTouchChange: (input: TouchInputPayload) => void;
   boostCharge: number;
+  overdriveActive?: boolean;
 }
+
+type BtnKey = 'left' | 'right' | 'gas' | 'rev' | 'drift' | 'boost';
 
 export const TouchControls: React.FC<TouchControlsProps> = ({
   onTouchChange,
   boostCharge,
+  overdriveActive = false,
 }) => {
-  const activeMap = useRef<Map<string, Set<number>>>(new Map([
+  const activeMap = useRef<Map<BtnKey, Set<number>>>(new Map([
     ['left', new Set()],
     ['right', new Set()],
     ['gas', new Set()],
@@ -53,7 +57,23 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     });
   };
 
-  const bindBtn = (key: 'left' | 'right' | 'gas' | 'rev' | 'drift' | 'boost') => ({
+  useEffect(() => {
+    const releasePointer = (e: PointerEvent) => {
+      let changed = false;
+      activeMap.current.forEach((set) => {
+        if (set.delete(e.pointerId)) changed = true;
+      });
+      if (changed) syncInputs();
+    };
+    window.addEventListener('pointerup', releasePointer);
+    window.addEventListener('pointercancel', releasePointer);
+    return () => {
+      window.removeEventListener('pointerup', releasePointer);
+      window.removeEventListener('pointercancel', releasePointer);
+    };
+  });
+
+  const bindBtn = (key: BtnKey) => ({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.preventDefault();
       activeMap.current.get(key)?.add(e.pointerId);
@@ -122,7 +142,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             aria-label="Turbo Boost"
             {...bindBtn('boost')}
             className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition-transform duration-75 touch-none select-none ${
-              pressed.boost
+              pressed.boost || overdriveActive
                 ? 'bg-sky-400 border-sky-200 text-slate-950 scale-95'
                 : boostCharge > 10
                 ? 'bg-[#111a27]/88 border-sky-400/50 text-sky-300'
