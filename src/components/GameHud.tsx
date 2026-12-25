@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { Volume2, VolumeX, Wrench, Pause, Gamepad2, Megaphone, Check, Zap } from 'lucide-react';
+import { Volume2, VolumeX, Wrench, Pause, Gamepad2, Megaphone, Check, Zap, Plus } from 'lucide-react';
+import { getStrings } from '../game/i18n';
 import { GameHudSnapshot } from '../game/types';
 
 interface GameHudProps {
@@ -7,6 +8,7 @@ interface GameHudProps {
   showTouchControls: boolean;
   onToggleTouchControls: () => void;
   onToggleShop: () => void;
+  onOpenStore: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
   onHonk: () => void;
@@ -24,12 +26,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   showTouchControls,
   onToggleTouchControls,
   onToggleShop,
+  onOpenStore,
   onTogglePause,
   onToggleMute,
   onHonk,
   onDrawRadar,
 }) => {
   const radarRef = useRef<HTMLCanvasElement | null>(null);
+  const s = getStrings(hud.language);
   const targetMet = hud.clearedPercent >= hud.targetPercent;
   const showCombo = hud.comboMultiplier > 1.05 || hud.isDrifting;
   const completedMissions = hud.missions.filter((m) => m.completed).length;
@@ -57,10 +61,10 @@ export const GameHud: React.FC<GameHudProps> = ({
       <div className="flex items-start justify-between gap-2 sm:gap-4">
         {/* Top-Left: Shift Objective + Mini Radar + Contracts */}
         <div className="flex flex-col items-start gap-2">
-          <div className="bg-[#111a27]/90 border border-white/15 rounded-xl px-3 py-2 sm:px-4 sm:py-3 min-w-[132px] max-w-[162px] sm:min-w-[265px] sm:max-w-none">
-            <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-slate-300">
+          <div className="bg-[#111a27]/90 border border-white/15 rounded-xl px-3 py-2 sm:px-4 sm:py-3 min-w-[132px] max-w-[166px] sm:min-w-[265px] sm:max-w-none">
+            <div className="flex items-center justify-between gap-2 text-[10px] sm:text-xs text-slate-300">
               <span className="font-semibold text-amber-300 truncate">
-                Shift {hud.shiftNumber} <span className="hidden sm:inline">· {hud.shiftTitle}</span>
+                {s.shiftLabel(hud.shiftNumber)} · <span className="text-sky-300">{hud.debrisName}</span>
               </span>
             </div>
 
@@ -82,7 +86,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
             </div>
 
-            {/* Progress Bar with Target Marker */}
             <div className="relative mt-1.5 h-1.5 sm:h-2 w-full rounded-full bg-slate-800 overflow-hidden">
               <div
                 className={`h-full transition-transform duration-150 origin-left ${
@@ -97,9 +100,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
 
             <div className="mt-1 flex items-center justify-between text-[10px] sm:text-[11px] text-slate-400 font-mono-num">
-              <span>Drifts {hud.driftsSmashed}/{hud.totalDrifts}</span>
+              <span>{s.pilesLabel} {hud.driftsSmashed}/{hud.totalDrifts}</span>
               <span className="hidden sm:inline">
-                Contracts {completedMissions}/{hud.missions.length}
+                {s.contractsLabel} {completedMissions}/{hud.missions.length}
               </span>
             </div>
           </div>
@@ -129,7 +132,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       {m.label}
                     </span>
                     <span className="text-amber-300 shrink-0">
-                      {m.completed ? 'Done' : `${m.current}/${m.target}`}
+                      {m.completed ? s.doneWord : `${m.current}/${m.target}`}
                     </span>
                   </div>
                 ))}
@@ -138,15 +141,20 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
 
-        {/* Top-Right: Responsive two-row cluster on phones so Pause NEVER clips off-screen */}
+        {/* Top-Right: Two-row cluster on phones so Pause NEVER clips */}
         <div className="flex flex-col items-end gap-1.5 sm:flex-row sm:items-center sm:gap-2 pointer-events-auto">
           <div className="flex items-center gap-1.5 sm:gap-2">
-            <div className="bg-[#111a27]/90 border border-white/15 rounded-xl px-2.5 py-2 sm:px-3.5 sm:py-2.5 flex items-center gap-1.5 min-h-[40px]">
-              <span className="hidden sm:inline text-xs font-medium text-slate-400">Coins</span>
+            <button
+              type="button"
+              onClick={onOpenStore}
+              title="Open Coin Store"
+              className="bg-[#111a27]/90 hover:bg-[#19283b] border border-white/15 rounded-xl px-2.5 py-2 sm:px-3.5 sm:py-2.5 flex items-center gap-1.5 min-h-[40px] cursor-pointer transition-colors"
+            >
               <span className="font-mono-num text-sm sm:text-lg font-bold text-amber-300">
                 ${hud.coins.toLocaleString()}
               </span>
-            </div>
+              <Plus className="w-3.5 h-3.5 text-emerald-300" />
+            </button>
 
             <button
               type="button"
@@ -159,19 +167,19 @@ export const GameHud: React.FC<GameHudProps> = ({
               }`}
             >
               <Wrench className="w-4 h-4" />
-              <span>Shop</span>
+              <span>{s.shopBtn}</span>
               <span className="text-xs opacity-75 font-mono-num hidden md:inline">B</span>
             </button>
 
             <button
               type="button"
               onClick={onTogglePause}
-              aria-label="Pause game"
-              title="Pause (Esc)"
+              aria-label={s.pauseBtn}
+              title={`${s.pauseBtn} (Esc)`}
               className="px-2.5 py-2 sm:p-2.5 rounded-xl bg-[#111a27]/92 border border-amber-400/35 sm:border-white/15 text-white hover:bg-[#1b283b] transition-colors cursor-pointer min-w-[42px] min-h-[42px] flex items-center justify-center gap-1.5"
             >
               <Pause className="w-4 h-4" />
-              <span className="text-xs font-semibold sm:hidden">Pause</span>
+              <span className="text-xs font-semibold sm:hidden">{s.pauseBtn}</span>
             </button>
           </div>
 
@@ -213,13 +221,13 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* Dynamic Event Toast & Overdrive Banner (Top-Center, non-blocking) */}
+      {/* Dynamic Event Toast & Overdrive Banner */}
       {(hud.eventBanner || hud.overdriveRemaining > 0) && (
         <div className="absolute top-28 sm:top-5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none w-[90%] max-w-sm">
           {hud.overdriveRemaining > 0 && (
             <div className="bg-sky-500 text-slate-950 px-3.5 py-1 rounded-xl text-xs font-extrabold flex items-center gap-1.5 font-mono-num">
               <Zap className="w-3.5 h-3.5" />
-              <span>CRYO OVERDRIVE · {hud.overdriveRemaining.toFixed(1)}s</span>
+              <span>{s.overdriveBanner(hud.overdriveRemaining.toFixed(1))}</span>
             </div>
           )}
           {hud.eventBanner && (
@@ -238,7 +246,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       >
         {hud.nearGarage && (
           <div className="bg-amber-500 text-slate-950 px-3 py-1.5 rounded-lg text-xs font-bold tracking-tight">
-            At Plow Garage · Tap Shop for Upgrades
+            {s.atGarageHint}
           </div>
         )}
 
@@ -249,7 +257,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 x{hud.comboMultiplier.toFixed(1)}
               </span>
               <span className="text-xs font-semibold text-white">
-                {hud.isDrifting ? 'DRIFT PLOW' : 'COMBO'}
+                {hud.isDrifting ? s.driftLabel : s.comboLabel}
               </span>
               {hud.comboPoints > 0 && (
                 <span className="font-mono-num text-xs font-bold text-emerald-300">
@@ -266,7 +274,6 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         )}
 
-        {/* Compact Speed + Boost Strip */}
         <div
           className={`bg-[#111a27]/88 border border-white/15 rounded-xl px-3.5 py-2 items-center gap-3.5 text-xs ${
             showTouchControls ? 'hidden md:flex' : 'flex'
@@ -280,7 +287,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="h-3.5 w-px bg-white/15" />
 
           <div className="flex items-center gap-2">
-            <span className="text-slate-300 font-medium">Boost</span>
+            <span className="text-slate-300 font-medium">{s.boostLabel}</span>
             <div className="w-20 sm:w-24 h-2 bg-slate-800 rounded-full overflow-hidden">
               <div
                 className={`h-full ${hud.isBoosting || hud.overdriveRemaining > 0 ? 'bg-amber-400' : 'bg-sky-400'}`}

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ProceduralAudio } from './audio';
+import { LanguageCode, getStrings } from './i18n';
 import {
   TruckRig,
   createAlpineBuilding,
@@ -18,19 +19,26 @@ import {
 } from './models';
 import { SnowField } from './snowField';
 import {
-  GARAGE_PAD,
   ObstacleCollider,
   SNOW_WORLD_SPAN,
-  TOWN_BRIDGES,
-  TOWN_BUILDINGS,
-  TOWN_LAMPS,
   WORLD_PLAY_BOUND,
   generateDriftPositions,
   generateTownLayout,
+  getMapBridges,
+  getMapBuildings,
+  getMapGaragePad,
+  getMapLamps,
+  isOnBridge,
 } from './townMap';
 import {
   GameHudSnapshot,
   GameScreen,
+  IAP_PACKS,
+  MAPS,
+  MOD_OPTIONS,
+  MapDefinition,
+  MapId,
+  ModSlot,
   PersistentSave,
   ShiftConfig,
   ShiftMission,
@@ -44,6 +52,7 @@ import {
   getShiftConfig,
   getUpgradeCost,
   loadSave,
+  modKey,
   persistSave,
 } from './types';
 
@@ -58,7 +67,7 @@ interface SnowParticle {
   life: number;
   maxLife: number;
   scale: number;
-  isGold: boolean;
+  colorHex: number;
 }
 
 interface Flake {
@@ -126,6 +135,7 @@ export class SnowPlowEngine {
   private hemiLight!: THREE.HemisphereLight;
   private fog!: THREE.FogExp2;
 
+  private worldGroup = new THREE.Group();
   private snowField!: SnowField;
   private truck!: TruckRig;
   private contactShadowTex!: THREE.CanvasTexture;
@@ -161,7 +171,7 @@ export class SnowPlowEngine {
   private posZ = -10;
   private vx = 0;
   private vz = 0;
-  private heading = Math.PI * 0.5; // facing East onto Main/North spur
+  private heading = Math.PI * 0.5;
   private steerAngle = 0;
   private wheelSpin = 0;
   private bodyRoll = 0;
@@ -254,6 +264,14 @@ export class SnowPlowEngine {
     this.scheduleNextFrame();
   }
 
+  private getActiveMapDef(): MapDefinition {
+    return MAPS.find((m) => m.id === this.save.selectedMap) ?? MAPS[0];
+  }
+
+  private getActiveVehicleDef(): VehicleDefinition {
+    return VEHICLES.find((v) => v.id === this.save.selectedVehicle) ?? VEHICLES[0];
+  }
+
   private initScene(): void {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
@@ -281,17 +299,16 @@ export class SnowPlowEngine {
       this.onContextIssue(false);
     });
 
+    const mapDef = this.getActiveMapDef();
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(this.shiftConfig.skyHex);
-    this.fog = new THREE.FogExp2(this.shiftConfig.fogHex, 0.0068);
+    this.scene.background = new THREE.Color(mapDef.skyHex);
+    this.fog = new THREE.FogExp2(mapDef.fogHex, 0.0068);
     this.scene.fog = this.fog;
 
-    // Mandatory studio environment map for metallic/clearcoat reflections
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    // Orthographic Isometric Camera
     const halfH = this.camFrustumHeight * 0.5;
     this.camera = new THREE.OrthographicCamera(
       -halfH * aspect,
@@ -304,15 +321,14 @@ export class SnowPlowEngine {
     this.camera.position.set(42, 38, 42);
     this.camera.lookAt(0, 0, 0);
 
-    // Warm Key Sun + Cool Hemisphere Fill
     this.hemiLight = new THREE.HemisphereLight(
-      this.shiftConfig.hemiSkyHex,
-      this.shiftConfig.hemiGroundHex,
-      this.shiftConfig.hemiIntensity,
+      mapDef.hemiSkyHex,
+      mapDef.hemiGroundHex,
+      mapDef.hemiIntensity,
     );
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(this.shiftConfig.sunHex, this.shiftConfig.sunIntensity);
+    this.sunLight = new THREE.DirectionalLight(mapDef.sunHex, mapDef.sunIntensity);
     this.sunLight.position.set(36, 52, 26);
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.width = 2048;
@@ -329,29 +345,70 @@ export class SnowPlowEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // SnowField & Town Terrain
-    this.snowField = new SnowField();
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    const baseTex = createTownBaseTexture(maxAniso);
-    const terrainMesh = createTownTerrainMesh(baseTex, this.snowField.texture);
-    this.scene.add(terrainMesh);
-    this.scene.add(createOuterValleyBackdrop(maxAniso));
+    this.snowField = new SnowField(this.save.selectedMap);
+    this.scene.add(this.worldGroup);
+    this.scene.add(this.driftGroup);
+    this.scene.add(this.crateGroup);
 
-    // Buildings, Monument, Bridges, Streetlamps, Pines
-    const { trees, colliders } = generateTownLayout();
+    this.initParticlePools();
+    this.buildMapWorld(this.save.selectedMap);
+
+    this.contactShadowTex = createContactShadowTexture();
+    this.rebuildTruckRig();
+  }
+
+  private disposeObjectTree(root: THREE.Object3D): void {
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const mat = mesh.material;
+        if (Array.isArray(mat)) {
+          mat.forEach((m) => {
+            if ((m as THREE.MeshStandardMaterial).map) {
+              (m as THREE.MeshStandardMaterial).map?.dispose();
+            }
+            m.dispose();
+          });
+        } else if (mat) {
+          if ((mat as THREE.MeshStandardMaterial).map) {
+            (mat as THREE.MeshStandardMaterial).map?.dispose();
+          }
+          mat.dispose();
+        }
+      }
+    });
+  }
+
+  private buildMapWorld(mapId: MapId): void {
+    while (this.worldGroup.children.length > 0) {
+      const child = this.worldGroup.children[0];
+      this.worldGroup.remove(child);
+      this.disposeObjectTree(child);
+    }
+
+    this.snowField.setMap(mapId);
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const baseTex = createTownBaseTexture(maxAniso, mapId);
+    const terrainMesh = createTownTerrainMesh(baseTex, this.snowField.texture, mapId);
+    this.worldGroup.add(terrainMesh);
+    this.worldGroup.add(createOuterValleyBackdrop(maxAniso, mapId));
+
+    const { trees, colliders } = generateTownLayout(mapId);
     this.colliders = colliders;
 
-    for (const b of TOWN_BUILDINGS) {
-      this.scene.add(createAlpineBuilding(b));
+    const buildings = getMapBuildings(mapId);
+    for (const b of buildings) {
+      this.worldGroup.add(createAlpineBuilding(b, mapId));
     }
-    this.scene.add(createTownMonument());
-    for (const br of TOWN_BRIDGES) {
-      this.scene.add(createWoodenBridge(br));
+    this.worldGroup.add(createTownMonument(mapId));
+    for (const br of getMapBridges(mapId)) {
+      this.worldGroup.add(createWoodenBridge(br, mapId));
     }
-    this.scene.add(createStreetLamps(TOWN_LAMPS));
-    this.scene.add(createPineTreesInstanced(trees));
+    this.worldGroup.add(createStreetLamps(getMapLamps(mapId)));
+    this.worldGroup.add(createPineTreesInstanced(trees, mapId));
 
-    // Glowing Garage Service Ring
+    const garagePad = getMapGaragePad(mapId);
     this.garageRing = new THREE.Mesh(
       new THREE.RingGeometry(3.5, 4.1, 32),
       new THREE.MeshBasicMaterial({
@@ -363,27 +420,44 @@ export class SnowPlowEngine {
       }),
     );
     this.garageRing.rotation.x = -Math.PI / 2;
-    this.garageRing.position.set(GARAGE_PAD.x, 0.07, GARAGE_PAD.z);
-    this.scene.add(this.garageRing);
+    this.garageRing.position.set(garagePad.x, 0.07, garagePad.z);
+    this.worldGroup.add(this.garageRing);
 
-    // Bonus snowdrifts & Overdrive crates containers
-    this.scene.add(this.driftGroup);
-    this.scene.add(this.crateGroup);
+    // Update ambient particle color & chimney/vent smoke origins
+    const mapDef = this.getActiveMapDef();
+    if (this.flakeInst) {
+      (this.flakeInst.material as THREE.MeshBasicMaterial).color.setHex(mapDef.particleHex);
+    }
 
-    // Hero Snowplow Truck
-    this.contactShadowTex = createContactShadowTexture();
-    this.rebuildTruckRig();
-
-    // Pooled InstancedMesh Particle Systems
-    this.initParticlePools();
+    if (this.smokePuffs.length > 0) {
+      const chimneyOrigins = buildings.slice(0, 7).map((b) => {
+        const cos = Math.cos(b.rotationY);
+        const sin = Math.sin(b.rotationY);
+        const lx = b.width * 0.28;
+        const lz = -b.depth * 0.18;
+        return {
+          x: b.x + lx * cos + lz * sin,
+          y: 0.55 + b.height * 0.58 + b.height * 0.5 * 0.55 + 0.9,
+          z: b.z - lx * sin + lz * cos,
+        };
+      });
+      for (let i = 0; i < this.smokePuffs.length; i++) {
+        const origin = chimneyOrigins[i % chimneyOrigins.length];
+        this.smokePuffs[i].originX = origin.x;
+        this.smokePuffs[i].originY = origin.y;
+        this.smokePuffs[i].originZ = origin.z;
+        this.smokePuffs[i].x = origin.x;
+        this.smokePuffs[i].y = origin.y;
+        this.smokePuffs[i].z = origin.z;
+      }
+    }
   }
 
   private initParticlePools(): void {
-    // 1. Snow spray / chunks + gold bonus pops (180 instances)
     const sprayGeo = new THREE.DodecahedronGeometry(0.18, 0);
     const sprayMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.75,
+      roughness: 0.78,
       metalness: 0.05,
     });
     const sprayMax = 180;
@@ -402,7 +476,7 @@ export class SnowPlowEngine {
         life: 0,
         maxLife: 1,
         scale: 0,
-        isGold: false,
+        colorHex: 0xf4f9ff,
       });
       this._dummy.position.set(0, -50, 0);
       this._dummy.scale.setScalar(0.001);
@@ -414,12 +488,12 @@ export class SnowPlowEngine {
     this.sprayInst.instanceColor.needsUpdate = true;
     this.scene.add(this.sprayInst);
 
-    // 2. Falling alpine snowflakes (300 instances)
+    const mapDef = this.getActiveMapDef();
     const flakeGeo = new THREE.OctahedronGeometry(0.11, 0);
     const flakeMat = new THREE.MeshBasicMaterial({
-      color: 0xf8fbff,
+      color: mapDef.particleHex,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.8,
     });
     const flakeCount = 300;
     this.flakeInst = new THREE.InstancedMesh(flakeGeo, flakeMat, flakeCount);
@@ -436,39 +510,26 @@ export class SnowPlowEngine {
     }
     this.scene.add(this.flakeInst);
 
-    // 3. Cozy chimney smoke puffs (42 instances)
     const smokeGeo = new THREE.DodecahedronGeometry(0.32, 1);
     const smokeMat = new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
       roughness: 1,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.42,
     });
-    const chimneyOrigins = TOWN_BUILDINGS.slice(0, 7).map((b) => {
-      const cos = Math.cos(b.rotationY);
-      const sin = Math.sin(b.rotationY);
-      const lx = b.width * 0.28;
-      const lz = -b.depth * 0.18;
-      return {
-        x: b.x + lx * cos + lz * sin,
-        y: 0.55 + b.height * 0.58 + b.height * 0.5 * 0.55 + 0.9,
-        z: b.z - lx * sin + lz * cos,
-      };
-    });
-    const smokeCount = chimneyOrigins.length * 6;
+    const smokeCount = 42;
     this.smokeInst = new THREE.InstancedMesh(smokeGeo, smokeMat, smokeCount);
     this.smokeInst.frustumCulled = false;
     for (let i = 0; i < smokeCount; i++) {
-      const origin = chimneyOrigins[i % chimneyOrigins.length];
       this.smokePuffs.push({
-        x: origin.x,
-        y: origin.y,
-        z: origin.z,
+        x: 0,
+        y: 5,
+        z: 0,
         age: (i / smokeCount) * 3.6,
         maxAge: 3.6,
-        originX: origin.x,
-        originY: origin.y,
-        originZ: origin.z,
+        originX: 0,
+        originY: 5,
+        originZ: 0,
       });
     }
     this.scene.add(this.smokeInst);
@@ -479,17 +540,65 @@ export class SnowPlowEngine {
     this.eventBannerTimer = duration;
   }
 
+  private applyMapAndShiftLighting(shiftNum: number): void {
+    const mapDef = this.getActiveMapDef();
+    const isNocturnal = shiftNum % 3 === 0;
+
+    if (mapDef.id === 'alpine') {
+      (this.scene.background as THREE.Color).set(this.shiftConfig.skyHex);
+      this.fog.color.set(this.shiftConfig.fogHex);
+      this.sunLight.color.set(this.shiftConfig.sunHex);
+      this.sunLight.intensity = this.shiftConfig.sunIntensity;
+      this.hemiLight.color.set(this.shiftConfig.hemiSkyHex);
+      this.hemiLight.groundColor.set(this.shiftConfig.hemiGroundHex);
+      this.hemiLight.intensity = this.shiftConfig.hemiIntensity;
+    } else if (isNocturnal && mapDef.id !== 'volcano') {
+      const nightSky =
+        mapDef.id === 'desert' ? '#2c1e2e' : mapDef.id === 'flood' ? '#142a40' : mapDef.id === 'mud' ? '#261e1a' : '#1b222c';
+      const nightFog =
+        mapDef.id === 'desert' ? '#322233' : mapDef.id === 'flood' ? '#19334d' : mapDef.id === 'mud' ? '#2b221e' : '#202834';
+      const nightSun =
+        mapDef.id === 'desert' || mapDef.id === 'mud' ? '#fdba74' : '#93c5fd';
+      (this.scene.background as THREE.Color).set(nightSky);
+      this.fog.color.set(nightFog);
+      this.sunLight.color.set(nightSun);
+      this.sunLight.intensity = 1.45;
+      this.hemiLight.color.set(mapDef.id === 'desert' ? '#a855f7' : '#64748b');
+      this.hemiLight.groundColor.set(mapDef.hemiGroundHex);
+      this.hemiLight.intensity = 0.85;
+    } else {
+      (this.scene.background as THREE.Color).set(mapDef.skyHex);
+      this.fog.color.set(mapDef.fogHex);
+      this.sunLight.color.set(mapDef.sunHex);
+      this.sunLight.intensity = mapDef.sunIntensity;
+      this.hemiLight.color.set(mapDef.hemiSkyHex);
+      this.hemiLight.groundColor.set(mapDef.hemiGroundHex);
+      this.hemiLight.intensity = mapDef.hemiIntensity;
+    }
+  }
+
+  private getCoinMultipliers(): number {
+    const coinUpgradeMult = 1 + (this.save.upgrades.coinMultiplier - 1) * 0.15;
+    const vipMult = this.save.vipPass ? 2.0 : 1.0;
+    const mapMult = this.getActiveMapDef().payoutBonusMult;
+    return coinUpgradeMult * vipMult * mapMult;
+  }
+
   private buildShiftMissions(shiftNum: number, driftTotal: number, crateTotal: number): ShiftMission[] {
-    const rewardBase = Math.round(55 * this.shiftConfig.payoutMultiplier);
+    const mapDef = this.getActiveMapDef();
+    const s = getStrings(this.save.language);
+    const rewardBase = Math.round(22 * this.shiftConfig.payoutMultiplier * this.getCoinMultipliers());
     const driftGoal = Math.min(driftTotal, Math.max(4, Math.round(driftTotal * 0.55)));
     const comboGoal = Math.min(5.0, Number((2.2 + Math.min(5, shiftNum - 1) * 0.35).toFixed(1)));
     const clearGoal = Math.min(95, this.shiftConfig.targetPercent + 8);
     const crateGoal = Math.min(crateTotal, 2);
 
+    const pileNoun = s.modes[mapDef.id]?.pileNoun ?? 'Piles';
+
     const pool: ShiftMission[] = [
       {
         id: 'drifts',
-        label: `Smash ${driftGoal} Snowdrifts`,
+        label: s.missionPiles(driftGoal, pileNoun),
         current: 0,
         target: driftGoal,
         rewardCoins: rewardBase,
@@ -497,7 +606,7 @@ export class SnowPlowEngine {
       },
       {
         id: 'combo',
-        label: `Hit x${comboGoal.toFixed(1)} Drift Combo`,
+        label: s.missionCombo(comboGoal.toFixed(1)),
         current: 1,
         target: comboGoal,
         rewardCoins: Math.round(rewardBase * 1.15),
@@ -505,7 +614,7 @@ export class SnowPlowEngine {
       },
       {
         id: 'clear',
-        label: `Clear ${clearGoal}% of Roads`,
+        label: s.missionClear(clearGoal),
         current: 0,
         target: clearGoal,
         rewardCoins: Math.round(rewardBase * 1.3),
@@ -513,7 +622,7 @@ export class SnowPlowEngine {
       },
       {
         id: 'crates',
-        label: `Grab ${crateGoal} Overdrive Crates`,
+        label: s.missionCrates(crateGoal),
         current: 0,
         target: crateGoal,
         rewardCoins: rewardBase,
@@ -521,7 +630,6 @@ export class SnowPlowEngine {
       },
     ];
 
-    // Rotate 3 missions cleanly per shift
     const offset = (shiftNum - 1) % pool.length;
     return [
       pool[offset % pool.length],
@@ -545,41 +653,37 @@ export class SnowPlowEngine {
     this.eventBanner = null;
     this.eventBannerTimer = 0;
 
-    // Atmosphere & lighting for this shift
-    (this.scene.background as THREE.Color).set(this.shiftConfig.skyHex);
-    this.fog.color.set(this.shiftConfig.fogHex);
-    this.sunLight.color.set(this.shiftConfig.sunHex);
-    this.sunLight.intensity = this.shiftConfig.sunIntensity;
-    this.hemiLight.color.set(this.shiftConfig.hemiSkyHex);
-    this.hemiLight.groundColor.set(this.shiftConfig.hemiGroundHex);
-    this.hemiLight.intensity = this.shiftConfig.hemiIntensity;
+    this.applyMapAndShiftLighting(shiftNum);
 
     const nightFactor = shiftNum % 3 === 0 ? 1.55 : 0.75;
     this.truck.headlightLeft.intensity = 3.2 * nightFactor;
     this.truck.headlightRight.intensity = 3.2 * nightFactor;
 
-    // Snow grid reset
     this.snowField.resetForShift(this.shiftConfig.snowDepth);
 
-    // Clear old bonus drifts & crates
     while (this.driftGroup.children.length > 0) {
-      this.driftGroup.remove(this.driftGroup.children[0]);
+      const ch = this.driftGroup.children[0];
+      this.driftGroup.remove(ch);
+      this.disposeObjectTree(ch);
     }
     while (this.crateGroup.children.length > 0) {
-      this.crateGroup.remove(this.crateGroup.children[0]);
+      const ch = this.crateGroup.children[0];
+      this.crateGroup.remove(ch);
+      this.disposeObjectTree(ch);
     }
     this.bonusDrifts = [];
     this.overdriveCrates = [];
 
+    const mapId = this.save.selectedMap;
     const totalSpawns =
       this.shiftConfig.driftCount + this.shiftConfig.goldenDriftCount + this.shiftConfig.overdriveCrateCount;
-    const allCoords = generateDriftPositions(totalSpawns, shiftNum);
+    const allCoords = generateDriftPositions(totalSpawns, shiftNum, mapId);
     const driftCoords = allCoords.slice(0, this.shiftConfig.driftCount + this.shiftConfig.goldenDriftCount);
     const crateCoords = allCoords.slice(driftCoords.length);
 
     driftCoords.forEach((c, idx) => {
       const isGolden = idx < this.shiftConfig.goldenDriftCount;
-      const mesh = createSnowdriftMesh(isGolden);
+      const mesh = createSnowdriftMesh(isGolden, mapId);
       mesh.position.set(c.x, 0.12, c.z);
       this.driftGroup.add(mesh);
       this.bonusDrifts.push({
@@ -611,12 +715,12 @@ export class SnowPlowEngine {
       this.overdriveCrates.length,
     );
 
-    // Place truck right outside the Plow Garage facing onto the road
-    this.posX = -22;
-    this.posZ = -15;
+    const garagePad = getMapGaragePad(mapId);
+    this.posX = garagePad.x;
+    this.posZ = garagePad.z;
     this.vx = 0;
     this.vz = 0;
-    this.heading = Math.PI * 0.5;
+    this.heading = mapId === 'desert' ? 0 : Math.PI * 0.5;
     this.steerAngle = 0;
     this.bodyRoll = 0;
     this.bodyPitch = 0;
@@ -686,6 +790,23 @@ export class SnowPlowEngine {
     this.pushHudSnapshot(true);
   }
 
+  public setLanguage(lang: LanguageCode): void {
+    this.save.language = lang;
+    const s = getStrings(lang);
+    const mapDef = this.getActiveMapDef();
+    const pileNoun = s.modes[mapDef.id]?.pileNoun ?? 'Piles';
+    this.missions = this.missions.map((m) => {
+      let label = m.label;
+      if (m.id === 'drifts') label = s.missionPiles(m.target, pileNoun);
+      else if (m.id === 'combo') label = s.missionCombo(m.target.toFixed(1));
+      else if (m.id === 'clear') label = s.missionClear(m.target);
+      else if (m.id === 'crates') label = s.missionCrates(m.target);
+      return { ...m, label };
+    });
+    persistSave(this.save);
+    this.pushHudSnapshot(true);
+  }
+
   public buyUpgrade(key: UpgradeKey): boolean {
     this.audio.ensureStarted();
     const def = UPGRADE_DEFINITIONS.find((u) => u.key === key);
@@ -709,15 +830,7 @@ export class SnowPlowEngine {
   private rebuildTruckRig(): void {
     if (this.truck) {
       this.scene.remove(this.truck.root);
-      this.truck.root.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          const m = obj as THREE.Mesh;
-          m.geometry?.dispose();
-          const mat = m.material;
-          if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
-          else mat?.dispose();
-        }
-      });
+      this.disposeObjectTree(this.truck.root);
     }
     const paint = TRUCK_PAINTS.find((p) => p.id === this.save.selectedPaint) ?? TRUCK_PAINTS[0];
     this.truck = createSnowplowTruck(
@@ -725,19 +838,15 @@ export class SnowPlowEngine {
       paint.hex,
       paint.accentHex,
       this.contactShadowTex,
+      this.save.mods,
     );
     this.truck.setBladeLevel(this.save.upgrades.bladeWidth);
     this.truck.root.position.set(this.posX, 0, this.posZ);
     this.truck.root.rotation.y = this.heading;
-    const nightFactor =
-      this.shiftConfig.shiftNumber % 4 === 3 || this.shiftConfig.shiftNumber % 4 === 0 ? 1.55 : 0.7;
+    const nightFactor = this.shiftConfig.shiftNumber % 3 === 0 ? 1.55 : 0.75;
     this.truck.headlightLeft.intensity = 3.2 * nightFactor;
     this.truck.headlightRight.intensity = 3.2 * nightFactor;
     this.scene.add(this.truck.root);
-  }
-
-  private getActiveVehicleDef(): VehicleDefinition {
-    return VEHICLES.find((v) => v.id === this.save.selectedVehicle) ?? VEHICLES[0];
   }
 
   public selectOrBuyVehicle(vehicleId: VehicleId): boolean {
@@ -782,10 +891,103 @@ export class SnowPlowEngine {
     return true;
   }
 
+  public selectOrBuyMod(slot: ModSlot, id: string): boolean {
+    this.audio.ensureStarted();
+    const mod = MOD_OPTIONS.find((m) => m.slot === slot && m.id === id);
+    if (!mod) return false;
+    const key = modKey(slot, id);
+
+    if (!this.save.unlockedMods.includes(key)) {
+      if (this.save.coins < mod.cost) return false;
+      this.save.coins -= mod.cost;
+      this.save.unlockedMods.push(key);
+      this.audio.playUpgradePurchase();
+    } else {
+      this.audio.playComboTick(4);
+    }
+
+    (this.save.mods as unknown as Record<string, string>)[slot] = id;
+    this.rebuildTruckRig();
+    persistSave(this.save);
+    this.pushHudSnapshot(true);
+    return true;
+  }
+
+  public selectOrBuyMap(mapId: MapId): boolean {
+    this.audio.ensureStarted();
+    const mapDef = MAPS.find((m) => m.id === mapId);
+    if (!mapDef) return false;
+
+    if (!this.save.unlockedMaps.includes(mapId)) {
+      if (this.save.coins < mapDef.cost) return false;
+      this.save.coins -= mapDef.cost;
+      this.save.unlockedMaps.push(mapId);
+      this.audio.playUpgradePurchase();
+    } else {
+      this.audio.playComboTick(5);
+    }
+
+    this.save.selectedMap = mapId;
+    this.buildMapWorld(mapId);
+    this.setupShift(this.shiftConfig.shiftNumber, true);
+    persistSave(this.save);
+    this.pushHudSnapshot(true);
+    return true;
+  }
+
+  public purchaseIapPack(packId: string): boolean {
+    this.audio.ensureStarted();
+    const pack = IAP_PACKS.find((p) => p.id === packId);
+    if (!pack) return false;
+
+    // Optional native Android Play Billing hook when running inside Capacitor Play Billing bridge
+    const win = window as unknown as {
+      PlayBilling?: { purchase?: (sku: string) => void };
+    };
+    if (win.PlayBilling && typeof win.PlayBilling.purchase === 'function') {
+      try {
+        win.PlayBilling.purchase(pack.sku);
+      } catch {
+        // Fallback to local grant if bridge rejects during local testing
+      }
+    }
+
+    this.save.coins += pack.coinsGrant;
+    this.save.totalCoinsEarned += pack.coinsGrant;
+
+    if (pack.grantsVip) {
+      this.save.vipPass = true;
+      for (const m of MAPS) {
+        if (!this.save.unlockedMaps.includes(m.id)) {
+          this.save.unlockedMaps.push(m.id);
+        }
+      }
+    }
+
+    if (pack.grantsUnderglow) {
+      const k = modKey('underglow', pack.grantsUnderglow);
+      if (!this.save.unlockedMods.includes(k)) {
+        this.save.unlockedMods.push(k);
+      }
+      this.save.mods.underglow = pack.grantsUnderglow;
+      this.rebuildTruckRig();
+    }
+
+    if (!this.save.purchasedIapIds.includes(pack.id)) {
+      this.save.purchasedIapIds.push(pack.id);
+    }
+
+    persistSave(this.save);
+    this.audio.playShiftComplete();
+    this.pushHudSnapshot(true);
+    return true;
+  }
+
   public resetCareerProgress(): void {
     const muted = this.save.muted;
     this.save = createDefaultSave();
     this.save.muted = muted;
+    this.buildMapWorld(this.save.selectedMap);
     this.rebuildTruckRig();
     persistSave(this.save);
     this.startNewShift(1);
@@ -794,9 +996,13 @@ export class SnowPlowEngine {
   public getSaveSnapshot(): PersistentSave {
     return {
       ...this.save,
+      unlockedMaps: [...this.save.unlockedMaps],
       upgrades: { ...this.save.upgrades },
       unlockedPaints: [...this.save.unlockedPaints],
       unlockedVehicles: [...this.save.unlockedVehicles],
+      mods: { ...this.save.mods },
+      unlockedMods: [...this.save.unlockedMods],
+      purchasedIapIds: [...this.save.purchasedIapIds],
       stats: { ...this.save.stats },
     };
   }
@@ -982,6 +1188,7 @@ export class SnowPlowEngine {
   }
 
   private updateMissions(clearedPct: number, driftsSmashed: number): void {
+    const s = getStrings(this.save.language);
     for (const m of this.missions) {
       if (m.completed) continue;
       if (m.id === 'drifts') m.current = driftsSmashed;
@@ -993,13 +1200,12 @@ export class SnowPlowEngine {
         m.completed = true;
         this.addCoins(m.rewardCoins);
         this.audio.playComboBank(3.5);
-        this.showBanner(`Contract Complete: ${m.label} (+$${m.rewardCoins})`, 2.6);
+        this.showBanner(s.contractDoneBanner(m.label, m.rewardCoins), 2.6);
       }
     }
   }
 
   private stepGameplay(dt: number): void {
-    // Event banner timer
     if (this.eventBannerTimer > 0) {
       this.eventBannerTimer -= dt;
       if (this.eventBannerTimer <= 0) {
@@ -1007,19 +1213,18 @@ export class SnowPlowEngine {
       }
     }
 
-    // Overdrive timer
     if (this.overdriveRemaining > 0) {
       this.overdriveRemaining = Math.max(0, this.overdriveRemaining - dt);
     }
 
-    // Shift clock countdown
     this.timeRemaining = Math.max(0, this.timeRemaining - dt);
     const clearedPct = this.snowField.getClearedPercent();
+    const s = getStrings(this.save.language);
 
     if (!this.targetMilestoneShown && clearedPct >= this.shiftConfig.targetPercent) {
       this.targetMilestoneShown = true;
       this.audio.playComboBank(3.2);
-      this.showBanner('Target Cleared! Keep plowing for 100% Perfection Bonus', 3.0);
+      this.showBanner(s.targetClearedBanner, 3.0);
     }
 
     if (clearedPct >= 99.4 && !this.shiftEndHandled) {
@@ -1033,7 +1238,6 @@ export class SnowPlowEngine {
       return;
     }
 
-    // Inputs (keyboard + multi-touch combined)
     const keyThrottle =
       (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp') ? 1 : 0) -
       (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown') ? 1 : 0);
@@ -1046,8 +1250,8 @@ export class SnowPlowEngine {
     const wantBoost =
       this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight') || this.touchInput.boost;
 
-    // Upgrade & Vehicle stats
     const vehicle = this.getActiveVehicleDef();
+    const mapDef = this.getActiveMapDef();
     const engineLvl = this.save.upgrades.enginePower;
     const tireLvl = this.save.upgrades.driftTires;
     const bladeLvl = this.save.upgrades.bladeWidth;
@@ -1055,16 +1259,18 @@ export class SnowPlowEngine {
     const turboLvl = this.save.upgrades.turboBoost;
     const magnetLvl = this.save.upgrades.driftMagnet;
     const heatLvl = this.save.upgrades.heatedChassis;
+    const suspLvl = this.save.upgrades.suspension;
+    const odLvl = this.save.upgrades.overdriveDuration;
+    const armorLvl = this.save.upgrades.bladeArmor;
     const inOverdrive = this.overdriveRemaining > 0;
 
     this.comboMaxTime = 2.6 + (magnetLvl - 1) * 0.4;
 
     const overdriveSpeedMult = inOverdrive ? 1.24 : 1.0;
-    const maxSpeed = (16.5 + (engineLvl - 1) * 2.2) * vehicle.speedMult * overdriveSpeedMult;
-    const accelRate = (24 + (engineLvl - 1) * 4.2) * vehicle.speedMult * overdriveSpeedMult;
-    const bladeHalfWidth = 1.42 + (bladeLvl - 1) * 0.28 + vehicle.bladeBonusMeters * 0.5 + (inOverdrive ? 0.35 : 0);
+    const maxSpeed = (16.5 + (engineLvl - 1) * 1.9) * vehicle.speedMult * overdriveSpeedMult;
+    const accelRate = (24 + (engineLvl - 1) * 3.8) * vehicle.speedMult * overdriveSpeedMult;
+    const bladeHalfWidth = 1.42 + (bladeLvl - 1) * 0.24 + vehicle.bladeBonusMeters * 0.5 + (inOverdrive ? 0.35 : 0);
 
-    // Turbo boost handling
     if (wantBoost && (this.boostCharge > 2 || inOverdrive) && throttle >= 0) {
       this.isBoosting = true;
       if (!inOverdrive) {
@@ -1072,32 +1278,27 @@ export class SnowPlowEngine {
       }
     } else {
       this.isBoosting = false;
-      const recharge = 12 + (turboLvl - 1) * 4.5;
+      const recharge = 12 + (turboLvl - 1) * 4.2;
       this.boostCharge = Math.min(100, this.boostCharge + dt * recharge);
     }
 
-    const boostMult = this.isBoosting || inOverdrive ? 1.42 + (turboLvl - 1) * 0.14 : 1.0;
+    const boostMult = this.isBoosting || inOverdrive ? 1.42 + (turboLvl - 1) * 0.13 : 1.0;
 
-    // Vehicle forward/right axes
     const fx = Math.sin(this.heading);
     const fz = Math.cos(this.heading);
     const rx = Math.cos(this.heading);
     const rz = -Math.sin(this.heading);
 
-    // Decompose velocity into forward & lateral components
     let forwardSpeed = this.vx * fx + this.vz * fz;
-    let lateralSpeed = this.vx * rx + this.vz * rz;
 
-    // Snow resistance reduced by engine, heatedChassis, and vehicle crawler/hover spec
     const noseX = this.posX + fx * 2.45;
     const noseZ = this.posZ + fz * 2.45;
     const snowAhead = this.snowField.getSnowAtWorld(noseX, noseZ);
-    const heatDragFactor = Math.max(0.25, 1 - (heatLvl - 1) * 0.18);
+    const heatDragFactor = Math.max(0.25, 1 - (heatLvl - 1) * 0.15);
     const snowDrag =
       snowAhead *
-      Math.max(0.0, (0.24 - (engineLvl - 1) * 0.032) * vehicle.snowDragMult * heatDragFactor);
+      Math.max(0.0, (0.24 - (engineLvl - 1) * 0.028) * vehicle.snowDragMult * heatDragFactor * mapDef.dragMult);
 
-    // Apply throttle & braking
     if (throttle > 0) {
       forwardSpeed += accelRate * boostMult * dt;
     } else if (throttle < 0) {
@@ -1118,49 +1319,41 @@ export class SnowPlowEngine {
     const capSpeed = maxSpeed * boostMult;
     forwardSpeed = Math.max(-capSpeed * 0.45, Math.min(capSpeed, forwardSpeed));
 
-    // Steering & Drift Dynamics
     const speedFactor = Math.min(1, Math.hypot(this.vx, this.vz) / 4.0);
     const reverseSign = forwardSpeed >= -0.4 ? 1 : -1;
-    const baseTurnRate = (2.65 + (tireLvl - 1) * 0.18) * vehicle.turnMult;
+    const baseTurnRate = (2.65 + (tireLvl - 1) * 0.16 + (suspLvl - 1) * 0.08) * vehicle.turnMult;
     const driftTurnBonus = handbrake ? 1.38 : 1.0;
 
     if (Math.abs(steerInput) > 0.01 && speedFactor > 0.04) {
       this.heading += steerInput * baseTurnRate * driftTurnBonus * speedFactor * reverseSign * dt;
     }
 
-    // Recompute axes after heading rotation
     const nfx = Math.sin(this.heading);
     const nfz = Math.cos(this.heading);
     const nrx = Math.cos(this.heading);
     const nrz = -Math.sin(this.heading);
 
-    // Reconstruct world velocity before lateral tire friction
-    // Note: heading changed, so old velocity naturally produces lateral slip!
     const worldSpeed = Math.hypot(this.vx, this.vz);
     const prevVelX = this.vx;
     const prevVelZ = this.vz;
 
-    // Blend heading alignment based on grip (low grip when handbraking or hard cornering at speed)
-    const normalGrip = 8.5 + (tireLvl - 1) * 0.85;
-    const driftGrip = 2.0 + (tireLvl - 1) * 0.2;
+    const normalGrip = 8.5 + (tireLvl - 1) * 0.7 + (suspLvl - 1) * 0.55;
+    const driftGrip = 2.0 + (tireLvl - 1) * 0.18;
     const hardCorner = Math.abs(steerInput) > 0.5 && worldSpeed > 10.5;
     const lateralGrip = handbrake || hardCorner ? driftGrip : normalGrip;
 
     const currentForward = prevVelX * nfx + prevVelZ * nfz;
     const currentLateral = prevVelX * nrx + prevVelZ * nrz;
 
-    // Blend forward speed smoothly with throttle change
     const nextForward = THREE.MathUtils.lerp(currentForward, forwardSpeed, Math.min(1, dt * 14));
     const nextLateral = currentLateral * Math.exp(-lateralGrip * dt);
 
     this.vx = nfx * nextForward + nrx * nextLateral;
     this.vz = nfz * nextForward + nrz * nextLateral;
 
-    // Integrate position
     this.posX += this.vx * dt;
     this.posZ += this.vz * dt;
 
-    // Soft world play boundaries
     if (this.posX < -WORLD_PLAY_BOUND) {
       this.posX = -WORLD_PLAY_BOUND;
       this.vx = Math.abs(this.vx) * 0.35;
@@ -1176,7 +1369,6 @@ export class SnowPlowEngine {
       this.vz = -Math.abs(this.vz) * 0.35;
     }
 
-    // Resolve obstacle collisions smoothly
     const truckRadius = 1.55;
     for (const c of this.colliders) {
       const dx = this.posX - c.x;
@@ -1207,19 +1399,17 @@ export class SnowPlowEngine {
       }
     }
 
-    // Detect drift state
     const slipSpeed = Math.abs(nextLateral);
     const totalSpeed = Math.hypot(this.vx, this.vz);
     this.isDrifting = slipSpeed > 2.25 && totalSpeed > 5.0;
 
-    // Mini exit surge when releasing a sustained drift
     if (this.wasDrifting && !this.isDrifting && !handbrake && totalSpeed > 6.0) {
-      this.vx += nfx * 3.2;
-      this.vz += nfz * 3.2;
+      const surge = 3.0 + (suspLvl - 1) * 0.75;
+      this.vx += nfx * surge;
+      this.vz += nfz * surge;
     }
     this.wasDrifting = this.isDrifting;
 
-    // Plow Snow along front blade & Salt behind rear axle & Heated Chassis aura
     const bladeX = this.posX + nfx * 2.55;
     const bladeZ = this.posZ + nfz * 2.55;
     const rearX = this.posX - nfx * 1.85;
@@ -1242,16 +1432,14 @@ export class SnowPlowEngine {
 
     this.snowField.decaySalt(dt);
 
-    // Stamp tire tracks when moving fast or drifting
     if (totalSpeed > 3.5) {
       this.snowField.stampTireTrack(rearX + nrx * 0.9, rearZ + nrz * 0.9, 0.4);
       this.snowField.stampTireTrack(rearX - nrx * 0.9, rearZ - nrz * 0.9, 0.4);
     }
 
-    // Magnet pickup bonus radius
-    const magnetBonus = (magnetLvl - 1) * 0.7;
+    const magnetBonus = (magnetLvl - 1) * 0.65;
+    const economyMult = this.getCoinMultipliers();
 
-    // Check bonus snowdrift smashing (Standard & Golden Super-Drifts)
     let smashedCount = 0;
     for (const bd of this.bonusDrifts) {
       if (bd.collected) {
@@ -1273,16 +1461,22 @@ export class SnowPlowEngine {
         this.timeRemaining += bd.isGolden ? 5.5 : 3.5;
         this.boostCharge = Math.min(100, this.boostCharge + (bd.isGolden ? 45 : 28));
 
-        const baseGold = bd.isGolden ? 105 : 35;
+        const baseGold = bd.isGolden ? 40 : 14;
+        const armorMult = 1 + (armorLvl - 1) * 0.22;
         const bonusCoins = Math.round(
-          (baseGold + (saltLvl - 1) * 8) *
+          (baseGold + (saltLvl - 1) * 3) *
             this.shiftConfig.payoutMultiplier *
             vehicle.coinMult *
+            armorMult *
+            economyMult *
             Math.max(1, this.comboMultiplier),
         );
         this.addCoins(bonusCoins);
         this.comboTimer = this.comboMaxTime;
-        this.comboMultiplier = Math.min(6.0, Number((this.comboMultiplier + (bd.isGolden ? 0.9 : 0.5)).toFixed(1)));
+        this.comboMultiplier = Math.min(
+          6.0,
+          Number((this.comboMultiplier + (bd.isGolden ? 0.9 : 0.5) * (1 + (armorLvl - 1) * 0.1)).toFixed(1)),
+        );
         this.maxComboInShift = Math.max(this.maxComboInShift, this.comboMultiplier);
         this.save.stats.bestCombo = Math.max(this.save.stats.bestCombo, this.comboMultiplier);
         this.comboPoints += bonusCoins;
@@ -1290,12 +1484,11 @@ export class SnowPlowEngine {
         this.spawnSprayBurst(bd.x, 0.65, bd.z, bd.isGolden ? 36 : 24, true);
         this.audio.playDriftSmash();
         if (bd.isGolden) {
-          this.showBanner(`Golden Super-Drift! +$${bonusCoins} & +5.5s`, 2.1);
+          this.showBanner(s.goldenPileBanner(bonusCoins), 2.1);
         }
       }
     }
 
-    // Check Overdrive Nitro Crates
     for (const cr of this.overdriveCrates) {
       if (cr.collected) continue;
       cr.phase += dt * 3;
@@ -1308,20 +1501,22 @@ export class SnowPlowEngine {
         cr.mesh.visible = false;
         this.cratesCollectedInShift++;
         this.save.stats.cratesCollected += 1;
-        this.overdriveRemaining = 6.5;
+        const odDur = 6.5 + (odLvl - 1) * 1.8;
+        const extraSec = (odLvl - 1) * 1.5;
+        this.overdriveRemaining = odDur;
+        this.timeRemaining += extraSec;
         this.boostCharge = 100;
         this.squashY = 0.85;
         this.shakeIntensity = Math.min(0.8, this.shakeIntensity + 0.35);
         this.spawnSprayBurst(cr.x, 0.8, cr.z, 24, true);
         this.audio.playUpgradePurchase();
-        this.showBanner('CRYO OVERDRIVE! 6.5s Turbo Melt & 1.5x Coins', 2.4);
+        this.showBanner(s.overdrivePickupBanner(odDur.toFixed(1)), 2.4);
       }
     }
 
-    // Combo & Coin calculation from plowed snow
     const overdriveCoinMult = inOverdrive ? 1.5 : 1.0;
-    const saltBonusMult = (1 + (saltLvl - 1) * 0.22) * vehicle.coinMult * overdriveCoinMult;
-    const tireComboBonus = (1 + (tireLvl - 1) * 0.25) * vehicle.driftComboMult;
+    const saltBonusMult = (1 + (saltLvl - 1) * 0.18) * vehicle.coinMult * overdriveCoinMult * economyMult;
+    const tireComboBonus = (1 + (tireLvl - 1) * 0.22) * vehicle.driftComboMult;
 
     if (clearRes.cellsCleared > 0 || this.isDrifting) {
       if (clearRes.cellsCleared > 0) {
@@ -1361,7 +1556,8 @@ export class SnowPlowEngine {
 
     this.updateMissions(clearedPct, smashedCount);
 
-    // Visual Snow Spray from blade & rear tires
+    // Visual Debris Spray from blade & rear tires / exhaust mods
+    const sprayHex = mapDef.sprayHex;
     if (clearRes.cellsCleared > 0 && totalSpeed > 2.2) {
       const sprayAmt = Math.min(4, Math.ceil(clearRes.cellsCleared / 3));
       for (let i = 0; i < sprayAmt; i++) {
@@ -1375,26 +1571,32 @@ export class SnowPlowEngine {
           nrz * side * (3.2 + Math.random() * 2.5) + this.vz * 0.3,
           0.45 + Math.random() * 0.25,
           0.18 + Math.random() * 0.14,
-          false,
+          sprayHex,
         );
       }
     }
 
-    if (this.isDrifting && Math.random() < 0.75) {
+    const exhaustMod = this.save.mods.exhaustMod;
+    if ((this.isDrifting || this.isBoosting || inOverdrive) && Math.random() < 0.75) {
+      const trailHex =
+        exhaustMod === 'turbo-flame'
+          ? 0xfbbf24
+          : exhaustMod === 'frost-mist'
+          ? 0x38bdf8
+          : sprayHex;
       this.spawnParticle(
         rearX + nrx * (Math.random() > 0.5 ? 0.9 : -0.9),
-        0.2,
+        0.22,
         rearZ + nrz * (Math.random() > 0.5 ? 0.9 : -0.9),
         -this.vx * 0.25 + (Math.random() - 0.5) * 2.2,
         1.6 + Math.random() * 1.4,
         -this.vz * 0.25 + (Math.random() - 0.5) * 2.2,
         0.38,
         0.16,
-        false,
+        trailHex,
       );
     }
 
-    // Update 3D Truck Transform & Secondary Animation (wheels, roll, pitch, squash, beacon)
     this.truck.root.position.set(this.posX, 0, this.posZ);
     this.truck.root.rotation.y = this.heading;
 
@@ -1421,14 +1623,11 @@ export class SnowPlowEngine {
     this.truck.beaconPivot.rotation.y += dt * 7.5;
     this.truck.saltSpinner.rotation.y += dt * (saltLvl > 1 ? 14 : 4);
 
-    // Subtle bridge elevation lift when crossing frozen creek bridges
-    const onBridge = Math.abs(this.posX - (14.5 + Math.sin(this.posZ * 0.085) * 3.1)) < 4.6 &&
-      (Math.abs(this.posZ) < 5.0 || Math.abs(this.posZ - 30) < 4.6 || Math.abs(this.posZ + 30) < 4.6);
+    const onBridge = isOnBridge(this.posX, this.posZ, this.save.selectedMap);
     this.truck.root.position.y = THREE.MathUtils.damp(this.truck.root.position.y, onBridge ? 0.14 : 0, 14, dt);
 
     this.garageRing.rotation.z += dt * 0.9;
 
-    // Continuous Audio modulation
     this.audio.updateContinuous(
       true,
       totalSpeed / 22,
@@ -1459,8 +1658,11 @@ export class SnowPlowEngine {
 
     if (passed) {
       const clockBonusMult = 1 + (this.save.upgrades.shiftClock - 1) * 0.15;
-      const baseBonus = Math.round(90 * this.shiftConfig.payoutMultiplier * clockBonusMult);
-      const perfBonus = perfection ? Math.round(110 * this.shiftConfig.payoutMultiplier * clockBonusMult) : 0;
+      const economyMult = this.getCoinMultipliers();
+      const baseBonus = Math.round(38 * this.shiftConfig.payoutMultiplier * clockBonusMult * economyMult);
+      const perfBonus = perfection
+        ? Math.round(45 * this.shiftConfig.payoutMultiplier * clockBonusMult * economyMult)
+        : 0;
       const totalBonus = baseBonus + perfBonus;
       this.lastShiftBonus = totalBonus;
       this.lastShiftPerfection = perfection;
@@ -1480,6 +1682,7 @@ export class SnowPlowEngine {
   }
 
   private spawnSprayBurst(x: number, y: number, z: number, count: number, goldAccent: boolean): void {
+    const baseHex = this.getActiveMapDef().sprayHex;
     for (let i = 0; i < count; i++) {
       const angle = (i / count) * Math.PI * 2 + Math.random() * 0.4;
       const speed = 3.2 + Math.random() * 5.2;
@@ -1492,7 +1695,7 @@ export class SnowPlowEngine {
         Math.sin(angle) * speed,
         0.55 + Math.random() * 0.35,
         0.22 + Math.random() * 0.2,
-        goldAccent && i % 3 === 0,
+        goldAccent && i % 3 === 0 ? 0xfbbf24 : baseHex,
       );
     }
   }
@@ -1506,7 +1709,7 @@ export class SnowPlowEngine {
     vz: number,
     maxLife: number,
     scale: number,
-    isGold: boolean,
+    colorHex: number,
   ): void {
     for (let i = 0; i < this.sprayPool.length; i++) {
       const p = this.sprayPool[i];
@@ -1521,14 +1724,13 @@ export class SnowPlowEngine {
         p.life = maxLife;
         p.maxLife = maxLife;
         p.scale = scale;
-        p.isGold = isGold;
+        p.colorHex = colorHex;
         return;
       }
     }
   }
 
   private stepParticles(dt: number): void {
-    // 1. Snow spray & chunks
     let sprayChanged = false;
     for (let i = 0; i < this.sprayPool.length; i++) {
       const p = this.sprayPool[i];
@@ -1553,14 +1755,13 @@ export class SnowPlowEngine {
       this._dummy.scale.setScalar(p.scale * (0.4 + ratio * 0.8));
       this._dummy.updateMatrix();
       this.sprayInst.setMatrixAt(i, this._dummy.matrix);
-      this.sprayInst.setColorAt(i, this._color.setHex(p.isGold ? 0xfbbf24 : 0xf2f8ff));
+      this.sprayInst.setColorAt(i, this._color.setHex(p.colorHex));
     }
     if (sprayChanged) {
       this.sprayInst.instanceMatrix.needsUpdate = true;
       if (this.sprayInst.instanceColor) this.sprayInst.instanceColor.needsUpdate = true;
     }
 
-    // 2. Falling snowflakes
     const activeFlakes = Math.min(this.flakes.length, Math.round(this.flakes.length * this.shiftConfig.snowfallIntensity));
     for (let i = 0; i < this.flakes.length; i++) {
       if (i >= activeFlakes) {
@@ -1587,7 +1788,6 @@ export class SnowPlowEngine {
     }
     this.flakeInst.instanceMatrix.needsUpdate = true;
 
-    // 3. Chimney smoke puffs
     for (let i = 0; i < this.smokePuffs.length; i++) {
       const s = this.smokePuffs[i];
       s.age += dt;
@@ -1615,8 +1815,8 @@ export class SnowPlowEngine {
     const aspect = Math.max(0.5, this.container.clientWidth / Math.max(1, this.container.clientHeight));
 
     if (this.screen === 'title') {
-      const targetX = -12 + Math.cos(this.titleOrbitAngle) * 7;
-      const targetZ = 0 + Math.sin(this.titleOrbitAngle) * 7;
+      const targetX = Math.cos(this.titleOrbitAngle) * 7;
+      const targetZ = Math.sin(this.titleOrbitAngle) * 7;
       this.camTargetX = THREE.MathUtils.damp(this.camTargetX, targetX, 2.5, dt);
       this.camTargetZ = THREE.MathUtils.damp(this.camTargetZ, targetZ, 2.5, dt);
       this.camFrustumHeight = THREE.MathUtils.damp(this.camFrustumHeight, 29, 3, dt);
@@ -1633,7 +1833,6 @@ export class SnowPlowEngine {
 
     this.updateCameraProjection(aspect);
 
-    // Decaying camera shake
     let shakeX = 0;
     let shakeY = 0;
     if (this.shakeIntensity > 0.005) {
@@ -1665,16 +1864,15 @@ export class SnowPlowEngine {
 
     const toRadar = (w: number) => ((w / SNOW_WORLD_SPAN) + 0.5) * size;
 
-    // Garage pad marker
-    const gx = toRadar(GARAGE_PAD.x);
-    const gz = toRadar(GARAGE_PAD.z);
+    const garagePad = getMapGaragePad(this.save.selectedMap);
+    const gx = toRadar(garagePad.x);
+    const gz = toRadar(garagePad.z);
     ctx.strokeStyle = '#f59e0b';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.arc(gx, gz, Math.max(3, size * 0.05), 0, Math.PI * 2);
     ctx.stroke();
 
-    // Uncollected snowdrifts
     for (const bd of this.bonusDrifts) {
       if (bd.collected) continue;
       ctx.fillStyle = bd.isGolden ? '#fbbf24' : '#38bdf8';
@@ -1683,7 +1881,6 @@ export class SnowPlowEngine {
       ctx.fill();
     }
 
-    // Overdrive crates
     for (const cr of this.overdriveCrates) {
       if (cr.collected) continue;
       const cx = toRadar(cr.x);
@@ -1692,7 +1889,6 @@ export class SnowPlowEngine {
       ctx.fillRect(cx - 2.2, cz - 2.2, 4.4, 4.4);
     }
 
-    // Player truck triangle
     const px = toRadar(this.posX);
     const pz = toRadar(this.posZ);
     ctx.save();
@@ -1716,12 +1912,19 @@ export class SnowPlowEngine {
     if (!force && now - this.lastHudPush < 70) return;
     this.lastHudPush = now;
 
-    const nearGarage = Math.hypot(this.posX - GARAGE_PAD.x, this.posZ - GARAGE_PAD.z) <= GARAGE_PAD.radius + 1.1;
+    const mapDef = this.getActiveMapDef();
+    const s = getStrings(this.save.language);
+    const garagePad = getMapGaragePad(this.save.selectedMap);
+    const nearGarage = Math.hypot(this.posX - garagePad.x, this.posZ - garagePad.z) <= garagePad.radius + 1.1;
     const driftsSmashed = this.bonusDrifts.filter((d) => d.collected).length;
     const activeVehicle = this.getActiveVehicleDef();
 
     this.onHudUpdate({
       screen: this.screen,
+      language: this.save.language,
+      mapId: mapDef.id,
+      mapName: s.modes[mapDef.id]?.name ?? mapDef.name,
+      debrisName: s.modes[mapDef.id]?.debris ?? mapDef.debrisName,
       shiftNumber: this.shiftConfig.shiftNumber,
       shiftTitle: this.shiftConfig.title,
       timeRemaining: Math.ceil(this.timeRemaining),
@@ -1760,18 +1963,7 @@ export class SnowPlowEngine {
 
     this.audio.dispose();
     this.snowField.dispose();
-
-    this.scene.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh;
-        mesh.geometry?.dispose();
-        if (Array.isArray(mesh.material)) {
-          mesh.material.forEach((m) => m.dispose());
-        } else {
-          mesh.material?.dispose();
-        }
-      }
-    });
+    this.disposeObjectTree(this.scene);
 
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

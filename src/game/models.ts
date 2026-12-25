@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import {
   SNOW_WORLD_SPAN,
-  TOWN_MONUMENT,
-  GARAGE_PAD,
   creekCenterX,
   distanceToRoad,
+  getMapGaragePad,
+  getMapMonument,
   isCreekAt,
   isOnBridge,
   isTownSquareCobble,
@@ -13,7 +13,7 @@ import {
   LampSpec,
   TreePlacement,
 } from './townMap';
-import { VehicleId } from './types';
+import { MapId, VehicleId, VehicleMods } from './types';
 
 export interface TruckRig {
   root: THREE.Group;
@@ -51,19 +51,53 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function createTownBaseTexture(maxAnisotropy: number): THREE.CanvasTexture {
+function createHazardStripeTexture(maxAnisotropy = 4): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#eab308';
+  ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = '#18181b';
+  for (let i = -size; i < size * 2; i += 48) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + 24, 0);
+    ctx.lineTo(i + 24 - size, size);
+    ctx.lineTo(i - size, size);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+export function createTownBaseTexture(maxAnisotropy: number, mapId: MapId = 'alpine'): THREE.CanvasTexture {
   const size = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  // Base frozen alpine turf under the outer snow
-  ctx.fillStyle = '#526554';
+  const bgPalette: Record<MapId, string> = {
+    alpine: '#526554',
+    desert: '#9e583b',
+    mud: '#5c4430',
+    flood: '#3d5866',
+    quarry: '#363c46',
+    volcano: '#292224',
+  };
+  ctx.fillStyle = bgPalette[mapId];
   ctx.fillRect(0, 0, size, size);
 
   const img = ctx.getImageData(0, 0, size, size);
   const data = img.data;
+  const garagePad = getMapGaragePad(mapId);
 
   for (let py = 0; py < size; py++) {
     const wz = ((py + 0.5) / size - 0.5) * SNOW_WORLD_SPAN;
@@ -72,69 +106,190 @@ export function createTownBaseTexture(maxAnisotropy: number): THREE.CanvasTextur
       const idx = (py * size + px) * 4;
 
       const grain = (Math.sin(wx * 4.7) * Math.cos(wz * 5.3) + Math.sin((wx + wz) * 9.1)) * 5;
-      const dRoad = distanceToRoad(wx, wz);
-      const onCreek = isCreekAt(wx, wz) && !isOnBridge(wx, wz);
+      const dRoad = distanceToRoad(wx, wz, mapId);
+      const onCreek = isCreekAt(wx, wz, mapId) && !isOnBridge(wx, wz, mapId);
 
       if (onCreek) {
-        // Frozen blue creek ice
-        const cx = creekCenterX(wz);
-        const edge = Math.min(1, Math.abs(wx - cx) / 3.4);
+        const cx = creekCenterX(wz, mapId);
+        const edge = Math.min(1, Math.abs(wx - cx) / 3.8);
         const ripple = Math.sin(wz * 1.2 + wx * 0.9) * 8;
-        data[idx] = Math.round(78 + edge * 35 + ripple);
-        data[idx + 1] = Math.round(145 + edge * 35 + ripple);
-        data[idx + 2] = Math.round(195 + edge * 28 + ripple);
+        if (mapId === 'desert') {
+          data[idx] = Math.round(138 + edge * 24 + ripple);
+          data[idx + 1] = Math.round(78 + edge * 18 + ripple * 0.6);
+          data[idx + 2] = Math.round(52 + edge * 12);
+        } else if (mapId === 'mud') {
+          data[idx] = Math.round(82 + edge * 18 + ripple * 0.6);
+          data[idx + 1] = Math.round(58 + edge * 14 + ripple * 0.5);
+          data[idx + 2] = Math.round(40 + edge * 10);
+        } else if (mapId === 'flood') {
+          data[idx] = Math.round(24 + edge * 28 + ripple);
+          data[idx + 1] = Math.round(126 + edge * 36 + ripple);
+          data[idx + 2] = Math.round(188 + edge * 30 + ripple);
+        } else if (mapId === 'quarry') {
+          data[idx] = Math.round(42 + edge * 18 + ripple * 0.5);
+          data[idx + 1] = Math.round(72 + edge * 22 + ripple * 0.5);
+          data[idx + 2] = Math.round(88 + edge * 24 + ripple * 0.5);
+        } else if (mapId === 'volcano') {
+          const glow = Math.max(0, 1 - edge);
+          data[idx] = Math.min(255, Math.round(195 + glow * 55 + ripple));
+          data[idx + 1] = Math.max(20, Math.round(48 + glow * 75 + ripple));
+          data[idx + 2] = Math.max(10, Math.round(16 + glow * 16));
+        } else {
+          data[idx] = Math.round(78 + edge * 35 + ripple);
+          data[idx + 1] = Math.round(145 + edge * 35 + ripple);
+          data[idx + 2] = Math.round(195 + edge * 28 + ripple);
+        }
         data[idx + 3] = 255;
       } else if (dRoad <= 0.2) {
-        const cobble = isTownSquareCobble(wx, wz);
+        const cobble = isTownSquareCobble(wx, wz, mapId);
         if (cobble) {
-          // Warm alpine cobblestone plaza
           const tileX = Math.floor(wx * 1.6);
           const tileZ = Math.floor(wz * 1.6);
           const hash = Math.abs(Math.sin(tileX * 12.9898 + tileZ * 78.233) * 43758.5453) % 1;
           const mortar = Math.abs((wx * 1.6) % 1) < 0.1 || Math.abs((wz * 1.6) % 1) < 0.1 ? -14 : 0;
           const tone = 82 + hash * 24 + mortar;
-          data[idx] = Math.round(tone + 12);
-          data[idx + 1] = Math.round(tone + 6);
-          data[idx + 2] = Math.round(tone);
+          if (mapId === 'desert') {
+            data[idx] = Math.round(tone + 42);
+            data[idx + 1] = Math.round(tone + 14);
+            data[idx + 2] = Math.round(tone - 8);
+          } else if (mapId === 'mud') {
+            data[idx] = Math.round(tone + 16);
+            data[idx + 1] = Math.round(tone - 4);
+            data[idx + 2] = Math.round(tone - 18);
+          } else if (mapId === 'flood') {
+            data[idx] = Math.round(tone - 6);
+            data[idx + 1] = Math.round(tone + 10);
+            data[idx + 2] = Math.round(tone + 26);
+          } else if (mapId === 'quarry') {
+            data[idx] = Math.round(tone - 6);
+            data[idx + 1] = Math.round(tone - 4);
+            data[idx + 2] = Math.round(tone + 2);
+          } else if (mapId === 'volcano') {
+            data[idx] = Math.round(tone - 22);
+            data[idx + 1] = Math.round(tone - 26);
+            data[idx + 2] = Math.round(tone - 24);
+          } else {
+            data[idx] = Math.round(tone + 12);
+            data[idx + 1] = Math.round(tone + 6);
+            data[idx + 2] = Math.round(tone);
+          }
           data[idx + 3] = 255;
         } else {
-          // Cleared mountain asphalt road with subtle curb & center dashes
           const edgeCurb = dRoad > -0.45;
-          const onMainNS = Math.abs(wx + 12) < 0.22 && Math.abs(wz) > 12.4 && Math.abs(wz) < 30;
-          const onMainEW = Math.abs(wz) < 0.22 && wx > -32 && wx < 32 && Math.abs(wx + 12) > 12.4;
-          const onWest = Math.abs(wx + 32) < 0.2 && Math.abs(wz) < 30;
-          const onEast = Math.abs(wx - 32) < 0.2 && Math.abs(wz) < 30;
-          const onNorth = Math.abs(wz + 30) < 0.2 && Math.abs(wx) < 32;
-          const onSouth = Math.abs(wz - 30) < 0.2 && Math.abs(wx) < 32;
-
-          const dashPattern =
-            (onMainNS && Math.sin(wz * 1.4) > 0.15) ||
-            (onMainEW && Math.sin(wx * 1.4) > 0.15) ||
-            (onWest && Math.sin(wz * 1.4) > 0.15) ||
-            (onEast && Math.sin(wz * 1.4) > 0.15) ||
-            (onNorth && Math.sin(wx * 1.4) > 0.15) ||
-            (onSouth && Math.sin(wx * 1.4) > 0.15);
+          let dashPattern = false;
+          if (mapId === 'alpine') {
+            const onMainNS = Math.abs(wx + 12) < 0.22 && Math.abs(wz) > 12.4 && Math.abs(wz) < 30;
+            const onMainEW = Math.abs(wz) < 0.22 && wx > -32 && wx < 32 && Math.abs(wx + 12) > 12.4;
+            const onWest = Math.abs(wx + 32) < 0.2 && Math.abs(wz) < 30;
+            const onEast = Math.abs(wx - 32) < 0.2 && Math.abs(wz) < 30;
+            const onNorth = Math.abs(wz + 30) < 0.2 && Math.abs(wx) < 32;
+            const onSouth = Math.abs(wz - 30) < 0.2 && Math.abs(wx) < 32;
+            dashPattern =
+              (onMainNS && Math.sin(wz * 1.4) > 0.15) ||
+              (onMainEW && Math.sin(wx * 1.4) > 0.15) ||
+              (onWest && Math.sin(wz * 1.4) > 0.15) ||
+              (onEast && Math.sin(wz * 1.4) > 0.15) ||
+              (onNorth && Math.sin(wx * 1.4) > 0.15) ||
+              (onSouth && Math.sin(wx * 1.4) > 0.15);
+          } else if (mapId === 'desert') {
+            const onNorth = Math.abs(wz + 29) < 0.22 && Math.abs(wx) < 33;
+            const onSouth = Math.abs(wz - 29) < 0.22 && Math.abs(wx) < 33;
+            const onWest = Math.abs(wx + 33) < 0.22 && Math.abs(wz) < 29;
+            const onEast = Math.abs(wx - 33) < 0.22 && Math.abs(wz) < 29;
+            const onCenter = Math.abs(wx - 2) < 0.22 && Math.abs(wz) < 29;
+            dashPattern =
+              (onNorth && Math.sin(wx * 1.4) > 0.15) ||
+              (onSouth && Math.sin(wx * 1.4) > 0.15) ||
+              (onWest && Math.sin(wz * 1.4) > 0.15) ||
+              (onEast && Math.sin(wz * 1.4) > 0.15) ||
+              (onCenter && Math.sin(wz * 1.4) > 0.15);
+          } else {
+            const onNorth = Math.abs(wz + 30) < 0.24 && Math.abs(wx) < 33;
+            const onSouth = Math.abs(wz - 30) < 0.24 && Math.abs(wx) < 33;
+            const onWest = Math.abs(wx + 33) < 0.24 && Math.abs(wz) < 30;
+            const onEast = Math.abs(wx - 33) < 0.24 && Math.abs(wz) < 30;
+            const onMidEW = Math.abs(wz) < 0.24 && Math.abs(wx) < 33;
+            dashPattern =
+              (onNorth && Math.sin(wx * 1.5) > 0.1) ||
+              (onSouth && Math.sin(wx * 1.5) > 0.1) ||
+              (onWest && Math.sin(wz * 1.5) > 0.1) ||
+              (onEast && Math.sin(wz * 1.5) > 0.1) ||
+              (onMidEW && Math.sin(wx * 1.5) > 0.1);
+          }
 
           if (edgeCurb) {
-            data[idx] = 104;
-            data[idx + 1] = 112;
-            data[idx + 2] = 124;
+            if (mapId === 'desert') {
+              data[idx] = 165; data[idx + 1] = 110; data[idx + 2] = 76;
+            } else if (mapId === 'mud') {
+              data[idx] = 118; data[idx + 1] = 86; data[idx + 2] = 56;
+            } else if (mapId === 'flood') {
+              data[idx] = 135; data[idx + 1] = 158; data[idx + 2] = 176;
+            } else if (mapId === 'quarry') {
+              data[idx] = 138; data[idx + 1] = 122; data[idx + 2] = 68;
+            } else if (mapId === 'volcano') {
+              data[idx] = 92; data[idx + 1] = 58; data[idx + 2] = 48;
+            } else {
+              data[idx] = 104; data[idx + 1] = 112; data[idx + 2] = 124;
+            }
           } else if (dashPattern) {
-            data[idx] = 212;
-            data[idx + 1] = 172;
-            data[idx + 2] = 74;
+            data[idx] = 224;
+            data[idx + 1] = 182;
+            data[idx + 2] = 68;
           } else {
-            data[idx] = Math.max(0, Math.min(255, 52 + grain));
-            data[idx + 1] = Math.max(0, Math.min(255, 58 + grain));
-            data[idx + 2] = Math.max(0, Math.min(255, 68 + grain));
+            if (mapId === 'desert') {
+              data[idx] = Math.max(0, Math.min(255, 68 + grain));
+              data[idx + 1] = Math.max(0, Math.min(255, 58 + grain));
+              data[idx + 2] = Math.max(0, Math.min(255, 54 + grain));
+            } else if (mapId === 'mud') {
+              data[idx] = Math.max(0, Math.min(255, 62 + grain));
+              data[idx + 1] = Math.max(0, Math.min(255, 52 + grain));
+              data[idx + 2] = Math.max(0, Math.min(255, 44 + grain));
+            } else if (mapId === 'flood') {
+              data[idx] = Math.max(0, Math.min(255, 46 + grain));
+              data[idx + 1] = Math.max(0, Math.min(255, 58 + grain));
+              data[idx + 2] = Math.max(0, Math.min(255, 72 + grain));
+            } else if (mapId === 'quarry') {
+              data[idx] = Math.max(0, Math.min(255, 48 + grain));
+              data[idx + 1] = Math.max(0, Math.min(255, 52 + grain));
+              data[idx + 2] = Math.max(0, Math.min(255, 58 + grain));
+            } else if (mapId === 'volcano') {
+              data[idx] = Math.max(0, Math.min(255, 38 + grain));
+              data[idx + 1] = Math.max(0, Math.min(255, 36 + grain));
+              data[idx + 2] = Math.max(0, Math.min(255, 40 + grain));
+            } else {
+              data[idx] = Math.max(0, Math.min(255, 52 + grain));
+              data[idx + 1] = Math.max(0, Math.min(255, 58 + grain));
+              data[idx + 2] = Math.max(0, Math.min(255, 68 + grain));
+            }
           }
           data[idx + 3] = 255;
         }
       } else {
-        // Soft winter meadow / gravel shoulder
-        data[idx] = Math.max(0, Math.min(255, 72 + grain));
-        data[idx + 1] = Math.max(0, Math.min(255, 84 + grain));
-        data[idx + 2] = Math.max(0, Math.min(255, 74 + grain));
+        if (mapId === 'desert') {
+          data[idx] = Math.max(0, Math.min(255, 166 + grain * 1.4));
+          data[idx + 1] = Math.max(0, Math.min(255, 92 + grain));
+          data[idx + 2] = Math.max(0, Math.min(255, 58 + grain));
+        } else if (mapId === 'mud') {
+          data[idx] = Math.max(0, Math.min(255, 108 + grain * 1.3));
+          data[idx + 1] = Math.max(0, Math.min(255, 74 + grain));
+          data[idx + 2] = Math.max(0, Math.min(255, 46 + grain));
+        } else if (mapId === 'flood') {
+          data[idx] = Math.max(0, Math.min(255, 54 + grain));
+          data[idx + 1] = Math.max(0, Math.min(255, 98 + grain));
+          data[idx + 2] = Math.max(0, Math.min(255, 94 + grain));
+        } else if (mapId === 'quarry') {
+          data[idx] = Math.max(0, Math.min(255, 58 + grain));
+          data[idx + 1] = Math.max(0, Math.min(255, 62 + grain));
+          data[idx + 2] = Math.max(0, Math.min(255, 68 + grain));
+        } else if (mapId === 'volcano') {
+          data[idx] = Math.max(0, Math.min(255, 44 + grain));
+          data[idx + 1] = Math.max(0, Math.min(255, 34 + grain));
+          data[idx + 2] = Math.max(0, Math.min(255, 36 + grain));
+        } else {
+          data[idx] = Math.max(0, Math.min(255, 72 + grain));
+          data[idx + 1] = Math.max(0, Math.min(255, 84 + grain));
+          data[idx + 2] = Math.max(0, Math.min(255, 74 + grain));
+        }
         data[idx + 3] = 255;
       }
     }
@@ -142,9 +297,8 @@ export function createTownBaseTexture(maxAnisotropy: number): THREE.CanvasTextur
 
   ctx.putImageData(img, 0, 0);
 
-  // Draw crisp garage safety chevrons on the Garage Pad
-  const gx = ((GARAGE_PAD.x / SNOW_WORLD_SPAN) + 0.5) * size;
-  const gz = ((GARAGE_PAD.z / SNOW_WORLD_SPAN) + 0.5) * size;
+  const gx = ((garagePad.x / SNOW_WORLD_SPAN) + 0.5) * size;
+  const gz = ((garagePad.z / SNOW_WORLD_SPAN) + 0.5) * size;
   ctx.strokeStyle = '#f59e0b';
   ctx.lineWidth = 4;
   ctx.setLineDash([10, 8]);
@@ -162,10 +316,20 @@ export function createTownBaseTexture(maxAnisotropy: number): THREE.CanvasTextur
 export function createTownTerrainMesh(
   baseTexture: THREE.CanvasTexture,
   snowTexture: THREE.DataTexture,
+  mapId: MapId = 'alpine',
 ): THREE.Mesh {
   const geo = new THREE.PlaneGeometry(SNOW_WORLD_SPAN, SNOW_WORLD_SPAN, 160, 160);
   geo.rotateX(-Math.PI / 2);
 
+  const debrisModeMap: Record<MapId, number> = {
+    alpine: 0.0,
+    desert: 1.0,
+    mud: 2.0,
+    flood: 3.0,
+    quarry: 4.0,
+    volcano: 5.0,
+  };
+  const debrisMode = debrisModeMap[mapId];
   const mat = new THREE.MeshStandardMaterial({
     map: baseTexture,
     roughness: 0.78,
@@ -175,6 +339,7 @@ export function createTownTerrainMesh(
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSnowTex = { value: snowTexture };
     shader.uniforms.uTexel = { value: 1.0 / 160.0 };
+    shader.uniforms.uDebrisMode = { value: debrisMode };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -210,6 +375,7 @@ export function createTownTerrainMesh(
         '#include <common>',
         `#include <common>
         uniform sampler2D uSnowTex;
+        uniform float uDebrisMode;
         varying vec2 vSnowUv;
         varying vec4 vSnowSample;`,
       )
@@ -219,22 +385,61 @@ export function createTownTerrainMesh(
         vec4 sd = texture2D(uSnowTex, vSnowUv);
         float snowAmt = clamp(sd.r * 1.15 + sd.g * 1.25, 0.0, 1.0);
         float snowCover = smoothstep(0.03, 0.24, snowAmt);
-
-        // Crisp sunlit powder snow + cool alpine shadow tint
         float sparkle = fract(sin(dot(floor(vSnowUv * 680.0), vec2(12.9898, 78.233))) * 43758.5453);
-        vec3 freshSnow = mix(vec3(0.84, 0.91, 0.98), vec3(0.97, 0.99, 1.0), smoothstep(0.15, 0.9, sd.r + sd.g));
-        freshSnow += vec3(0.07) * step(0.965, sparkle) * snowCover;
+        float depthT = smoothstep(0.15, 0.9, sd.r + sd.g);
 
-        // Warm salt melt shimmer on recently salted cleared road
+        vec3 debrisColor;
+        if (uDebrisMode > 4.5) {
+          // Volcanic Ridge: charcoal ash with warm glowing embers
+          vec3 ashLow = vec3(0.22, 0.20, 0.21);
+          vec3 ashHigh = vec3(0.38, 0.35, 0.35);
+          debrisColor = mix(ashLow, ashHigh, depthT);
+          debrisColor += vec3(0.95, 0.35, 0.05) * step(0.975, sparkle) * snowCover * 0.7;
+        } else if (uDebrisMode > 3.5) {
+          // Industrial Quarry: dark soot, clay mud & crushed gravel
+          vec3 qLow = vec3(0.32, 0.28, 0.25);
+          vec3 qHigh = vec3(0.52, 0.46, 0.40);
+          debrisColor = mix(qLow, qHigh, depthT);
+          debrisColor += vec3(0.05) * (sparkle - 0.5) * snowCover;
+        } else if (uDebrisMode > 2.5) {
+          // Flood Harbor: shimmering turquoise-blue coastal floodwater
+          float rippleWave = sin(vSnowUv.x * 95.0 + vSnowUv.y * 65.0) * 0.5 + 0.5;
+          vec3 waterLow = vec3(0.14, 0.48, 0.72);
+          vec3 waterHigh = vec3(0.28, 0.68, 0.88);
+          debrisColor = mix(waterLow, waterHigh, depthT * 0.7 + rippleWave * 0.3);
+          debrisColor += vec3(0.25, 0.32, 0.36) * step(0.95, sparkle) * snowCover;
+        } else if (uDebrisMode > 1.5) {
+          // Arid Mud Flats: thick sticky brown mud slabs
+          vec3 mudLow = vec3(0.28, 0.18, 0.11);
+          vec3 mudHigh = vec3(0.45, 0.30, 0.18);
+          debrisColor = mix(mudLow, mudHigh, depthT);
+          debrisColor += vec3(0.03) * (sparkle - 0.5) * snowCover;
+        } else if (uDebrisMode > 0.5) {
+          // Desert Dunes: golden-orange desert dust & sand dunes
+          vec3 sandLow = vec3(0.84, 0.62, 0.39);
+          vec3 sandHigh = vec3(0.95, 0.78, 0.53);
+          debrisColor = mix(sandLow, sandHigh, depthT);
+          debrisColor += vec3(0.06, 0.05, 0.02) * step(0.95, sparkle) * snowCover;
+        } else {
+          // Alpine: sunlit fresh powder snow
+          debrisColor = mix(vec3(0.84, 0.91, 0.98), vec3(0.97, 0.99, 1.0), depthT);
+          debrisColor += vec3(0.07) * step(0.965, sparkle) * snowCover;
+        }
+
         vec3 clearedColor = mix(diffuseColor.rgb, diffuseColor.rgb * 0.72 + vec3(0.11, 0.07, 0.02), sd.a * 0.5);
-        diffuseColor.rgb = mix(clearedColor, freshSnow, snowCover);`,
+        diffuseColor.rgb = mix(clearedColor, debrisColor, snowCover);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float rSnow = smoothstep(0.03, 0.24, texture2D(uSnowTex, vSnowUv).r + texture2D(uSnowTex, vSnowUv).g);
         float rSalt = texture2D(uSnowTex, vSnowUv).a;
-        roughnessFactor = mix(mix(0.68, 0.24, rSalt), 0.88, rSnow);`,
+        float targetRough = 0.88;
+        if (uDebrisMode > 3.5) targetRough = 0.94;
+        else if (uDebrisMode > 2.5) targetRough = 0.12;
+        else if (uDebrisMode > 1.5) targetRough = 0.42;
+        else if (uDebrisMode > 0.5) targetRough = 0.94;
+        roughnessFactor = mix(mix(0.68, 0.24, rSalt), targetRough, rSnow);`,
       );
   };
 
@@ -243,66 +448,160 @@ export function createTownTerrainMesh(
   return mesh;
 }
 
-export function createOuterValleyBackdrop(maxAnisotropy: number): THREE.Group {
+export function createOuterValleyBackdrop(maxAnisotropy: number, mapId: MapId = 'alpine'): THREE.Group {
   const group = new THREE.Group();
 
-  // Continuous outer snowy alpine ground ring extending far into the horizon fog
+  const outerPalette: Record<MapId, string> = {
+    alpine: '#e6eff8',
+    desert: '#dca576',
+    mud: '#7d573a',
+    flood: '#1f70a8',
+    quarry: '#494542',
+    volcano: '#2d2424',
+  };
+  const outerHex = outerPalette[mapId];
   const outerGeo = new THREE.RingGeometry(46, 185, 64, 1);
   outerGeo.rotateX(-Math.PI / 2);
   const outerMat = new THREE.MeshStandardMaterial({
-    color: 0xe6eff8,
-    roughness: 0.9,
-    metalness: 0.02,
+    color: new THREE.Color(outerHex),
+    roughness: mapId === 'flood' ? 0.16 : 0.92,
+    metalness: mapId === 'flood' ? 0.25 : 0.02,
   });
   const outerMesh = new THREE.Mesh(outerGeo, outerMat);
   outerMesh.position.y = 0.22;
   outerMesh.receiveShadow = true;
   group.add(outerMesh);
 
-  // Sculpted perimeter snow peaks around the mountain basin
-  const peakMat = new THREE.MeshStandardMaterial({
-    color: 0xdbe7f4,
-    roughness: 0.88,
-    metalness: 0.03,
-    flatShading: true,
-  });
-  const rockMat = new THREE.MeshStandardMaterial({
-    color: 0x5c6d82,
-    roughness: 0.92,
-    metalness: 0.05,
-    flatShading: true,
-  });
+  if (mapId === 'desert' || mapId === 'mud') {
+    const mesaMat = new THREE.MeshStandardMaterial({
+      color: mapId === 'mud' ? 0x6b462b : 0xb45c3c,
+      roughness: 0.92,
+      flatShading: true,
+    });
+    const capMat = new THREE.MeshStandardMaterial({
+      color: mapId === 'mud' ? 0x8a5f3e : 0xd98657,
+      roughness: 0.9,
+      flatShading: true,
+    });
+    for (let i = 0; i < 24; i++) {
+      const angle = (i / 24) * Math.PI * 2;
+      const dist = 74 + (i % 3) * 14;
+      const height = 14 + ((i * 5) % 14);
+      const radius = 12 + ((i * 3) % 7);
 
-  const peakCount = 28;
-  for (let i = 0; i < peakCount; i++) {
-    const angle = (i / peakCount) * Math.PI * 2;
-    const dist = 74 + (i % 3) * 14;
-    const height = 16 + ((i * 7) % 15);
-    const radius = 12 + ((i * 5) % 8);
+      const mg = new THREE.Group();
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.68, radius, height, 7), mesaMat);
+      base.position.y = height * 0.5 - 1.5;
+      base.rotation.y = i * 0.9;
+      mg.add(base);
 
-    const peakGroup = new THREE.Group();
-    const baseGeo = new THREE.ConeGeometry(radius, height, 6);
-    const baseMesh = new THREE.Mesh(baseGeo, rockMat);
-    baseMesh.position.y = height * 0.5 - 1.5;
-    baseMesh.rotation.y = i * 0.8;
-    peakGroup.add(baseMesh);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.64, radius * 0.7, 2.2, 7), capMat);
+      cap.position.y = height - 0.6;
+      cap.rotation.y = i * 0.9;
+      mg.add(cap);
 
-    const capGeo = new THREE.ConeGeometry(radius * 0.72, height * 0.62, 6);
-    const capMesh = new THREE.Mesh(capGeo, peakMat);
-    capMesh.position.y = height * 0.68 - 1.2;
-    capMesh.rotation.y = i * 0.8;
-    peakGroup.add(capMesh);
+      mg.position.set(Math.cos(angle) * dist, 0, Math.sin(angle) * dist);
+      group.add(mg);
+    }
+  } else if (mapId === 'flood') {
+    // Distant coastal sea islands
+    const islandMat = new THREE.MeshStandardMaterial({ color: 0x3f7a58, roughness: 0.88, flatShading: true });
+    const sandMat = new THREE.MeshStandardMaterial({ color: 0xe6c896, roughness: 0.92, flatShading: true });
+    for (let i = 0; i < 18; i++) {
+      const angle = (i / 18) * Math.PI * 2;
+      const dist = 82 + (i % 3) * 16;
+      const radius = 11 + ((i * 4) % 6);
+      const ig = new THREE.Group();
+      const beach = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.85, radius, 2.4, 8), sandMat);
+      beach.position.y = 1.0;
+      ig.add(beach);
+      const hill = new THREE.Mesh(new THREE.ConeGeometry(radius * 0.75, 9 + (i % 7), 7), islandMat);
+      hill.position.y = 5.0;
+      ig.add(hill);
+      ig.position.set(Math.cos(angle) * dist, 0, Math.sin(angle) * dist);
+      group.add(ig);
+    }
+  } else if (mapId === 'volcano') {
+    // Dark obsidian cones with glowing lava rim caps
+    const basaltMat = new THREE.MeshStandardMaterial({ color: 0x261f21, roughness: 0.92, flatShading: true });
+    const emberMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xea580c,
+      emissiveIntensity: 1.5,
+      roughness: 0.4,
+      flatShading: true,
+    });
+    for (let i = 0; i < 24; i++) {
+      const angle = (i / 24) * Math.PI * 2;
+      const dist = 74 + (i % 3) * 14;
+      const height = 18 + ((i * 7) % 15);
+      const radius = 13 + ((i * 5) % 8);
+      const vg = new THREE.Group();
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(radius, height, 6), basaltMat);
+      cone.position.y = height * 0.5 - 1.5;
+      cone.rotation.y = i * 0.8;
+      vg.add(cone);
+      const glow = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.25, radius * 0.35, 1.4, 6), emberMat);
+      glow.position.y = height * 0.88 - 1.0;
+      vg.add(glow);
+      vg.position.set(Math.cos(angle) * dist, 0, Math.sin(angle) * dist);
+      group.add(vg);
+    }
+  } else if (mapId === 'quarry') {
+    const pitMat = new THREE.MeshStandardMaterial({ color: 0x3b424d, roughness: 0.92, flatShading: true });
+    const topMat = new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.9, flatShading: true });
+    for (let i = 0; i < 26; i++) {
+      const angle = (i / 26) * Math.PI * 2;
+      const dist = 72 + (i % 3) * 13;
+      const height = 15 + ((i * 6) % 12);
+      const radius = 13 + ((i * 4) % 7);
 
-    peakGroup.position.set(Math.cos(angle) * dist, 0, Math.sin(angle) * dist);
-    group.add(peakGroup);
+      const qg = new THREE.Group();
+      const step1 = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.85, radius, height * 0.55, 6), pitMat);
+      step1.position.y = height * 0.28 - 1;
+      step1.rotation.y = i * 0.7;
+      qg.add(step1);
+
+      const step2 = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.55, radius * 0.78, height * 0.55, 6), topMat);
+      step2.position.y = height * 0.68 - 1;
+      step2.rotation.y = i * 0.7;
+      qg.add(step2);
+
+      qg.position.set(Math.cos(angle) * dist, 0, Math.sin(angle) * dist);
+      group.add(qg);
+    }
+  } else {
+    const peakMat = new THREE.MeshStandardMaterial({ color: 0xdbe7f4, roughness: 0.88, metalness: 0.03, flatShading: true });
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x5c6d82, roughness: 0.92, metalness: 0.05, flatShading: true });
+
+    const peakCount = 28;
+    for (let i = 0; i < peakCount; i++) {
+      const angle = (i / peakCount) * Math.PI * 2;
+      const dist = 74 + (i % 3) * 14;
+      const height = 16 + ((i * 7) % 15);
+      const radius = 12 + ((i * 5) % 8);
+
+      const peakGroup = new THREE.Group();
+      const baseMesh = new THREE.Mesh(new THREE.ConeGeometry(radius, height, 6), rockMat);
+      baseMesh.position.y = height * 0.5 - 1.5;
+      baseMesh.rotation.y = i * 0.8;
+      peakGroup.add(baseMesh);
+
+      const capMesh = new THREE.Mesh(new THREE.ConeGeometry(radius * 0.72, height * 0.62, 6), peakMat);
+      capMesh.position.y = height * 0.68 - 1.2;
+      capMesh.rotation.y = i * 0.8;
+      peakGroup.add(capMesh);
+
+      peakGroup.position.set(Math.cos(angle) * dist, 0, Math.sin(angle) * dist);
+      group.add(peakGroup);
+    }
   }
 
-  // Subtle decorative snow skirt under the outer ring edge
   const skirtCanvas = document.createElement('canvas');
   skirtCanvas.width = 64;
   skirtCanvas.height = 64;
   const sctx = skirtCanvas.getContext('2d')!;
-  sctx.fillStyle = '#e6eff8';
+  sctx.fillStyle = outerHex;
   sctx.fillRect(0, 0, 64, 64);
   const stex = new THREE.CanvasTexture(skirtCanvas);
   stex.colorSpace = THREE.SRGBColorSpace;
@@ -317,7 +616,16 @@ export function createSnowplowTruck(
   initialPaintHex: string,
   initialAccentHex: string,
   contactShadowTex: THREE.CanvasTexture,
+  mods?: VehicleMods,
 ): TruckRig {
+  const activeMods: VehicleMods = mods ?? {
+    rimStyle: 'stock',
+    underglow: 'none',
+    bladeSkin: 'standard',
+    roofMod: 'beacon',
+    exhaustMod: 'standard',
+  };
+
   const root = new THREE.Group();
   const chassisGroup = new THREE.Group();
   root.add(chassisGroup);
@@ -334,9 +642,32 @@ export function createSnowplowTruck(
   });
   const chromeMat = new THREE.MeshStandardMaterial({
     color: 0xdbe4ef,
-    roughness: 0.18,
-    metalness: 0.92,
+    roughness: 0.16,
+    metalness: 0.94,
   });
+  const goldRimMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    roughness: 0.25,
+    metalness: 0.85,
+  });
+  const cyanRimMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 1.5,
+    roughness: 0.2,
+    metalness: 0.5,
+  });
+  const obsidianMat = new THREE.MeshStandardMaterial({
+    color: 0x18181b,
+    roughness: 0.35,
+    metalness: 0.8,
+  });
+  const hazardMat = new THREE.MeshStandardMaterial({
+    map: createHazardStripeTexture(4),
+    roughness: 0.42,
+    metalness: 0.25,
+  });
+
   const cabMaterial = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(initialPaintHex),
     roughness: 0.28,
@@ -373,12 +704,21 @@ export function createSnowplowTruck(
     roughness: 0.2,
   });
 
-  // 1. Soft radial contact shadow
+  const modHubMat: THREE.Material | null =
+    activeMods.rimStyle === 'chrome-dish'
+      ? chromeMat
+      : activeMods.rimStyle === 'gold-rally'
+      ? goldRimMat
+      : activeMods.rimStyle === 'cyan-turbine'
+      ? cyanRimMat
+      : null;
+
   const isWideHeavy =
     vehicleId === 'glacier-titan' ||
     vehicleId === 'snowcat-groomer' ||
     vehicleId === 'mammoth-dump' ||
     vehicleId === 'cryo-hover';
+
   const shadowPlane = new THREE.Mesh(
     new THREE.PlaneGeometry(isWideHeavy ? 4.5 : 3.8, isWideHeavy ? 6.5 : 5.4),
     new THREE.MeshBasicMaterial({
@@ -391,6 +731,32 @@ export function createSnowplowTruck(
   shadowPlane.rotation.x = -Math.PI / 2;
   shadowPlane.position.set(0, 0.03, 0.15);
   root.add(shadowPlane);
+
+  // Underglow mod neon strip beneath chassis
+  if (activeMods.underglow !== 'none') {
+    const glowColorMap: Record<string, number> = {
+      'ice-blue': 0x38bdf8,
+      'amber-fire': 0xf59e0b,
+      'emerald-aurora': 0x34d399,
+      'crimson-pulse': 0xf43f5e,
+    };
+    const hex = glowColorMap[activeMods.underglow] ?? 0x38bdf8;
+    const underMat = new THREE.MeshBasicMaterial({
+      color: hex,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const underRing = new THREE.Mesh(
+      new THREE.RingGeometry(isWideHeavy ? 1.45 : 1.15, isWideHeavy ? 2.15 : 1.85, 24),
+      underMat,
+    );
+    underRing.rotation.x = -Math.PI / 2;
+    underRing.scale.set(1.0, 1.55, 1.0);
+    underRing.position.set(0, 0.06, 0.1);
+    root.add(underRing);
+  }
 
   const wheelMeshes: THREE.Object3D[] = [];
   const frontLeftPivot = new THREE.Group();
@@ -409,24 +775,57 @@ export function createSnowplowTruck(
   let hopperPos: [number, number, number] = [0, 1.16, -1.18];
   let spinnerPos: [number, number, number] = [0, 0.48, -2.02];
 
-  // Wheel & track helpers
-  const makeWheel = (radius: number, width: number, hubMat: THREE.Material = chromeMat): THREE.Group => {
+  const makeWheel = (radius: number, width: number, defaultHubMat: THREE.Material = chromeMat): THREE.Group => {
     const wg = new THREE.Group();
+    const hubMat = modHubMat ?? defaultHubMat;
     const tire = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 18), tireMat);
     tire.rotation.z = Math.PI / 2;
     tire.castShadow = true;
     wg.add(tire);
 
     const hub = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius * 0.54, radius * 0.54, width + 0.03, 12),
+      new THREE.CylinderGeometry(radius * 0.56, radius * 0.56, width + 0.03, 12),
       hubMat,
     );
     hub.rotation.z = Math.PI / 2;
     wg.add(hub);
 
-    const lug = new THREE.Mesh(new THREE.BoxGeometry(width + 0.05, radius * 0.25, radius * 0.25), steelMat);
+    const lug = new THREE.Mesh(
+      new THREE.BoxGeometry(width + 0.05, radius * 0.28, radius * 0.28),
+      activeMods.rimStyle === 'cyan-turbine' ? cyanRimMat : steelMat,
+    );
     wg.add(lug);
     return wg;
+  };
+
+  const makeSkiAssembly = (): THREE.Group => {
+    const sg = new THREE.Group();
+    const skiShape = new THREE.Shape();
+    skiShape.moveTo(-0.72, 0.04);
+    skiShape.lineTo(0.68, 0.04);
+    skiShape.quadraticCurveTo(1.02, 0.14, 1.08, 0.36);
+    skiShape.lineTo(0.95, 0.4);
+    skiShape.quadraticCurveTo(0.84, 0.16, 0.62, 0.13);
+    skiShape.lineTo(-0.72, 0.13);
+    skiShape.closePath();
+
+    const skiGeo = new THREE.ExtrudeGeometry(skiShape, {
+      depth: 0.34,
+      bevelEnabled: true,
+      bevelThickness: 0.02,
+      bevelSize: 0.02,
+      bevelSegments: 2,
+    });
+    skiGeo.rotateY(-Math.PI / 2);
+    skiGeo.translate(0.17, -0.35, 0);
+    const blade = new THREE.Mesh(skiGeo, accentMat);
+    blade.castShadow = true;
+    sg.add(blade);
+
+    const strut = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.48, 0.22), steelMat);
+    strut.position.set(0, -0.1, 0);
+    sg.add(strut);
+    return sg;
   };
 
   const makeTrackPod = (len: number, height: number, width: number): THREE.Group => {
@@ -454,8 +853,9 @@ export function createSnowplowTruck(
     const core = new THREE.Mesh(new THREE.BoxGeometry(width * 0.82, height * 0.52, len * 0.68), steelMat);
     tg.add(core);
 
+    const rollerMat = modHubMat ?? accentMat;
     for (const rz of [-halfL, 0, halfL]) {
-      const roller = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.68, r * 0.68, width + 0.05, 12), accentMat);
+      const roller = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.68, r * 0.68, width + 0.05, 12), rollerMat);
       roller.rotation.z = Math.PI / 2;
       roller.position.z = rz;
       tg.add(roller);
@@ -496,7 +896,6 @@ export function createSnowplowTruck(
     }
   };
 
-  // Helper for frame bar
   const addFrame = (w: number, y: number, len: number, z = -0.05) => {
     const f = new THREE.Mesh(new THREE.BoxGeometry(w, 0.3, len), steelMat);
     f.position.set(0, y, z);
@@ -540,7 +939,7 @@ export function createSnowplowTruck(
     bed.castShadow = true;
     chassisGroup.add(bed);
 
-    mountWheels(0.35, 0.28, 0.35, 0.28, 0.78, 1.02, [-0.95]);
+    mountWheels(0.34, 0.28, 0.34, 0.28, 0.78, 1.02, [-0.95]);
     beaconY = 1.92;
     beaconZ = 0.65;
     bladeZ = 2.08;
@@ -570,7 +969,6 @@ export function createSnowplowTruck(
     hull.castShadow = true;
     chassisGroup.add(hull);
 
-    // Open tubular roll cage
     const barMat = accentMat;
     for (const sx of [-0.52, 0.52]) {
       const hoop = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.05, 8), barMat);
@@ -587,7 +985,6 @@ export function createSnowplowTruck(
     roofPlate.position.set(0, 1.66, -0.02);
     chassisGroup.add(roofPlate);
 
-    // Exposed twin rear turbo pipes + wing
     const engineBlock = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.45, 0.72), chromeMat);
     engineBlock.position.set(0, 1.06, -1.18);
     chassisGroup.add(engineBlock);
@@ -597,7 +994,7 @@ export function createSnowplowTruck(
     wing.rotation.x = 0.18;
     chassisGroup.add(wing);
 
-    mountWheels(0.46, 0.36, 0.5, 0.42, 0.96, 1.22, [-1.12], accentMat);
+    mountWheels(0.46, 0.36, 0.52, 0.44, 0.98, 1.22, [-1.12], accentMat);
     beaconY = 1.74;
     beaconZ = 0.15;
     bladeZ = 2.25;
@@ -707,7 +1104,6 @@ export function createSnowplowTruck(
     sideW.position.set(0, 1.72, -0.45);
     chassisGroup.add(sideW);
 
-    // Roof cargo rack + rear spare tire
     const rack = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.12, 1.85), steelMat);
     rack.position.set(0, 2.16, -0.45);
     chassisGroup.add(rack);
@@ -725,36 +1121,32 @@ export function createSnowplowTruck(
     grilleZ = 1.94;
     grilleY = 1.02;
   } else if (vehicleId === 'vintage-tractor') {
-    addFrame(1.24, 0.64, 3.3, 0.05);
-    // Narrow classic tractor nose
-    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.82, 1.75), cabMaterial);
-    hood.position.set(0, 1.22, 0.85);
+    addFrame(1.18, 0.64, 3.3, 0.05);
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.84, 1.82), cabMaterial);
+    hood.position.set(0, 1.24, 0.88);
     hood.castShadow = true;
     chassisGroup.add(hood);
 
-    // Tall glazed tractor cab
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.38, 1.35, 1.22), cabMaterial);
-    cab.position.set(0, 1.65, -0.62);
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.36, 1.42, 1.22), cabMaterial);
+    cab.position.set(0, 1.68, -0.62);
     cab.castShadow = true;
     chassisGroup.add(cab);
 
-    const cabGlass = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.68, 1.28), glassMat);
-    cabGlass.position.set(0, 1.82, -0.62);
+    const cabGlass = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.72, 1.28), glassMat);
+    cabGlass.position.set(0, 1.86, -0.62);
     chassisGroup.add(cabGlass);
 
-    // Vertical tractor smokestack with cap
-    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.25, 10), darkMetalMat);
-    stack.position.set(0.32, 1.95, 1.15);
+    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.28, 10), darkMetalMat);
+    stack.position.set(0.3, 1.98, 1.2);
     chassisGroup.add(stack);
 
-    // Small front wheels + GIANT rear lug wheels
-    mountWheels(0.38, 0.3, 0.72, 0.52, 0.92, 1.35, [-0.88], accentMat);
-    beaconY = 2.38;
+    mountWheels(0.36, 0.28, 0.76, 0.56, 0.94, 1.38, [-0.88], accentMat);
+    beaconY = 2.42;
     beaconZ = -0.55;
     bladeZ = 2.56;
     baseBladeScale = 1.14;
-    grilleZ = 1.76;
-    grilleY = 1.18;
+    grilleZ = 1.82;
+    grilleY = 1.2;
     spinnerPos = [0, 0.56, -1.78];
   } else if (vehicleId === 'summit-unimog') {
     addFrame(1.58, 0.72, 3.9, -0.05);
@@ -886,21 +1278,17 @@ export function createSnowplowTruck(
     ws.rotation.x = -0.3;
     chassisGroup.add(ws);
 
-    // Front steered tires + rear caterpillar track pods!
-    frontLeftPivot.position.set(-0.96, 0.48, 1.48);
-    const fl = makeWheel(0.48, 0.38, accentMat);
-    frontLeftPivot.add(fl);
-    wheelMeshes.push(fl);
+    // Distinct steered FRONT STEEL SKIS + rear caterpillar track pods!
+    frontLeftPivot.position.set(-0.98, 0.36, 1.48);
+    frontLeftPivot.add(makeSkiAssembly());
 
-    frontRightPivot.position.set(0.96, 0.48, 1.48);
-    const fr = makeWheel(0.48, 0.38, accentMat);
-    frontRightPivot.add(fr);
-    wheelMeshes.push(fr);
+    frontRightPivot.position.set(0.98, 0.36, 1.48);
+    frontRightPivot.add(makeSkiAssembly());
 
-    const trackL = makeTrackPod(1.95, 0.86, 0.52);
-    trackL.position.set(-1.02, 0.44, -1.05);
-    const trackR = makeTrackPod(1.95, 0.86, 0.52);
-    trackR.position.set(1.02, 0.44, -1.05);
+    const trackL = makeTrackPod(2.05, 0.88, 0.56);
+    trackL.position.set(-1.04, 0.45, -1.05);
+    const trackR = makeTrackPod(2.05, 0.88, 0.56);
+    trackR.position.set(1.04, 0.45, -1.05);
     chassisGroup.add(trackL, trackR);
 
     hasSaltHopper = true;
@@ -940,25 +1328,15 @@ export function createSnowplowTruck(
     ws.rotation.x = -0.25;
     chassisGroup.add(ws);
 
-    // Twin wide ski-groomer caterpillar tracks
     const trackL = makeTrackPod(3.85, 0.92, 0.68);
     trackL.position.set(-1.18, 0.47, -0.15);
     const trackR = makeTrackPod(3.85, 0.92, 0.68);
     trackR.position.set(1.18, 0.47, -0.15);
     chassisGroup.add(trackL, trackR);
 
-    // Rear snow tiller fin
     const tiller = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.28, 0.55), accentMat);
     tiller.position.set(0, 0.34, -2.28);
     chassisGroup.add(tiller);
-
-    // Hidden steering dummy wheels for visual rotation sync
-    const d1 = makeWheel(0.2, 0.1);
-    d1.visible = false;
-    frontLeftPivot.add(d1);
-    const d2 = makeWheel(0.2, 0.1);
-    d2.visible = false;
-    frontRightPivot.add(d2);
 
     beaconY = 2.48;
     beaconZ = 0.65;
@@ -1021,7 +1399,6 @@ export function createSnowplowTruck(
     ws.position.set(0, 1.88, 2.04);
     chassisGroup.add(ws);
 
-    // Massive quarry dump hopper body with angled visor
     const dumpBody = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.25, 2.55), accentMat);
     dumpBody.position.set(0, 1.55, -0.98);
     dumpBody.castShadow = true;
@@ -1042,7 +1419,6 @@ export function createSnowplowTruck(
     grilleY = 1.06;
     spinnerPos = [0, 0.64, -2.55];
   } else if (vehicleId === 'cryo-hover') {
-    // Futuristic Cryo-Jet Hover Rig
     const skirt = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.34, 4.35), darkMetalMat);
     skirt.position.set(0, 0.38, 0);
     skirt.castShadow = true;
@@ -1078,7 +1454,6 @@ export function createSnowplowTruck(
     canopy.position.set(0, 1.38, 0.12);
     chassisGroup.add(canopy);
 
-    // Twin glowing rear cryo-jet turbines
     for (const tx of [-0.62, 0.62]) {
       const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 1.25, 14), steelMat);
       pod.rotation.x = Math.PI / 2;
@@ -1106,7 +1481,6 @@ export function createSnowplowTruck(
     grilleY = 0.72;
     spinnerPos = [0, 0.48, -2.28];
   } else {
-    // Classic Frostcrest 4x4 OR Heavy Glacier Titan 6x6
     const isTitan = vehicleId === 'glacier-titan';
     addFrame(isTitan ? 1.72 : 1.56, isTitan ? 0.62 : 0.52, isTitan ? 4.6 : 3.8, isTitan ? -0.18 : -0.05);
 
@@ -1219,7 +1593,7 @@ export function createSnowplowTruck(
   saltSpinner.position.set(...spinnerPos);
   chassisGroup.add(saltSpinner);
 
-  // Roof Amber Beacon Lightbar
+  // Roof Modifiye (beacon / led-bar / twin-horns / spoiler-wing)
   const beaconBase = new THREE.Mesh(new THREE.BoxGeometry(doubleBeacon ? 1.25 : 0.95, 0.1, 0.28), steelMat);
   beaconBase.position.set(0, beaconY, beaconZ);
   chassisGroup.add(beaconBase);
@@ -1243,7 +1617,45 @@ export function createSnowplowTruck(
   }
   beaconPivot.add(beaconGlow);
 
-  // Articulated Curved V-Plow Blade & Expandable Wings
+  if (activeMods.roofMod === 'led-bar') {
+    const barHousing = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.14, 0.2), darkMetalMat);
+    barHousing.position.set(0, beaconY + 0.12, beaconZ + 0.24);
+    chassisGroup.add(barHousing);
+    const barGlow = new THREE.Mesh(
+      new THREE.BoxGeometry(1.42, 0.1, 0.06),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfef08a, emissiveIntensity: 2.6 }),
+    );
+    barGlow.position.set(0, beaconY + 0.12, beaconZ + 0.34);
+    chassisGroup.add(barGlow);
+  } else if (activeMods.roofMod === 'twin-horns') {
+    for (const hx of [-0.52, 0.52]) {
+      const horn = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.045, 0.62, 10), chromeMat);
+      horn.rotation.x = Math.PI / 2;
+      horn.position.set(hx, beaconY + 0.12, beaconZ + 0.18);
+      chassisGroup.add(horn);
+    }
+  } else if (activeMods.roofMod === 'spoiler-wing') {
+    const roofWing = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.09, 0.38), obsidianMat);
+    roofWing.position.set(0, beaconY + 0.24, beaconZ - 0.18);
+    roofWing.rotation.x = 0.16;
+    chassisGroup.add(roofWing);
+    for (const sx of [-0.56, 0.56]) {
+      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.22), accentMat);
+      pylon.position.set(sx, beaconY + 0.1, beaconZ - 0.18);
+      chassisGroup.add(pylon);
+    }
+  }
+
+  // Blade Skin Modifiye
+  const bladeMaterial: THREE.Material =
+    activeMods.bladeSkin === 'hazard-stripes'
+      ? hazardMat
+      : activeMods.bladeSkin === 'chrome-steel'
+      ? chromeMat
+      : activeMods.bladeSkin === 'obsidian-gold'
+      ? obsidianMat
+      : accentMat;
+
   const bladeGroup = new THREE.Group();
   bladeGroup.position.set(0, 0.08, bladeZ);
   chassisGroup.add(bladeGroup);
@@ -1264,11 +1676,14 @@ export function createSnowplowTruck(
   });
   moldGeo.rotateY(-Math.PI / 2);
   moldGeo.translate(1.275, 0.04, 0);
-  const moldMesh = new THREE.Mesh(moldGeo, accentMat);
+  const moldMesh = new THREE.Mesh(moldGeo, bladeMaterial);
   moldMesh.castShadow = true;
   bladeGroup.add(moldMesh);
 
-  const scraperEdge = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.14, 0.14), chromeMat);
+  const scraperEdge = new THREE.Mesh(
+    new THREE.BoxGeometry(2.65, 0.14, 0.14),
+    activeMods.bladeSkin === 'obsidian-gold' ? goldRimMat : chromeMat,
+  );
   scraperEdge.position.set(0, 0.08, 0.04);
   bladeGroup.add(scraperEdge);
 
@@ -1280,25 +1695,25 @@ export function createSnowplowTruck(
   bladeGroup.add(armL, armR);
 
   const wingGeo = new THREE.BoxGeometry(0.75, 0.86, 0.14);
-  const wingLeft = new THREE.Mesh(wingGeo, accentMat);
+  const wingLeft = new THREE.Mesh(wingGeo, bladeMaterial);
   wingLeft.castShadow = true;
   wingLeft.rotation.y = 0.28;
   bladeGroup.add(wingLeft);
 
-  const wingRight = new THREE.Mesh(wingGeo, accentMat);
+  const wingRight = new THREE.Mesh(wingGeo, bladeMaterial);
   wingRight.castShadow = true;
   wingRight.rotation.y = -0.28;
   bladeGroup.add(wingRight);
 
   const setBladeLevel = (level: number) => {
-    const wingExt = (level - 1) * 0.22;
+    const wingExt = (level - 1) * 0.2;
     wingLeft.visible = level > 1;
     wingRight.visible = level > 1;
-    wingLeft.scale.x = 0.55 + (level - 1) * 0.22;
-    wingRight.scale.x = 0.55 + (level - 1) * 0.22;
-    wingLeft.position.set(-1.3 - wingExt * 0.85, 0.48, -0.14);
-    wingRight.position.set(1.3 + wingExt * 0.85, 0.48, -0.14);
-    bladeGroup.scale.x = baseBladeScale * (1 + (level - 1) * 0.065);
+    wingLeft.scale.x = 0.55 + (level - 1) * 0.18;
+    wingRight.scale.x = 0.55 + (level - 1) * 0.18;
+    wingLeft.position.set(-1.3 - wingExt * 0.82, 0.48, -0.14);
+    wingRight.position.set(1.3 + wingExt * 0.82, 0.48, -0.14);
+    bladeGroup.scale.x = baseBladeScale * (1 + (level - 1) * 0.055);
   };
   setBladeLevel(1);
 
@@ -1327,16 +1742,19 @@ export function createSnowplowTruck(
   };
 }
 
-export function createAlpineBuilding(spec: BuildingSpec): THREE.Group {
+export function createAlpineBuilding(spec: BuildingSpec, mapId: MapId = 'alpine'): THREE.Group {
   const group = new THREE.Group();
   group.position.set(spec.x, 0, spec.z);
   group.rotation.y = spec.rotationY;
 
-  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x5c6470, roughness: 0.92, metalness: 0.04 });
-  const wallMat = new THREE.MeshStandardMaterial({ color: spec.wallColor, roughness: 0.76, metalness: 0.03 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: spec.roofColor, roughness: 0.7, metalness: 0.08 });
-  const snowRoofMat = new THREE.MeshStandardMaterial({ color: 0xf1f6fc, roughness: 0.88, metalness: 0.02 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: spec.trimColor, roughness: 0.55, metalness: 0.05 });
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: mapId === 'desert' ? 0x8c5137 : mapId === 'mud' ? 0x5c4738 : mapId === 'volcano' ? 0x262124 : mapId === 'quarry' ? 0x334155 : 0x5c6470,
+    roughness: 0.92,
+    metalness: mapId === 'quarry' ? 0.25 : 0.04,
+  });
+  const wallMat = new THREE.MeshStandardMaterial({ color: spec.wallColor, roughness: 0.78, metalness: mapId === 'quarry' ? 0.2 : 0.03 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: spec.roofColor, roughness: 0.7, metalness: mapId === 'quarry' ? 0.4 : 0.08 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: spec.trimColor, roughness: 0.55, metalness: 0.08 });
   const windowMat = new THREE.MeshStandardMaterial({
     color: 0xffd796,
     emissive: 0xff9b38,
@@ -1344,7 +1762,30 @@ export function createAlpineBuilding(spec: BuildingSpec): THREE.Group {
     roughness: 0.2,
   });
 
-  // 1. Stone foundation plinth
+  if (spec.kind === 'silo') {
+    const base = new THREE.Mesh(new THREE.BoxGeometry(spec.width, 0.7, spec.depth), stoneMat);
+    base.position.y = 0.35;
+    base.castShadow = true;
+    base.receiveShadow = true;
+    group.add(base);
+
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(spec.width * 0.42, spec.width * 0.45, spec.height * 0.78, 16), wallMat);
+    cyl.position.y = 0.7 + spec.height * 0.39;
+    cyl.castShadow = true;
+    cyl.receiveShadow = true;
+    group.add(cyl);
+
+    const stripe = new THREE.Mesh(new THREE.CylinderGeometry(spec.width * 0.44, spec.width * 0.44, 0.55, 16), trimMat);
+    stripe.position.y = 0.7 + spec.height * 0.62;
+    group.add(stripe);
+
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(spec.width * 0.46, 1.4, 16), roofMat);
+    cap.position.y = 0.7 + spec.height * 0.78 + 0.7;
+    cap.castShadow = true;
+    group.add(cap);
+    return group;
+  }
+
   const plinth = new THREE.Mesh(
     new THREE.BoxGeometry(spec.width + 0.35, 0.55, spec.depth + 0.35),
     stoneMat,
@@ -1354,7 +1795,6 @@ export function createAlpineBuilding(spec: BuildingSpec): THREE.Group {
   plinth.receiveShadow = true;
   group.add(plinth);
 
-  // 2. Main timber walls
   const wallH = spec.height * 0.58;
   const walls = new THREE.Mesh(new THREE.BoxGeometry(spec.width, wallH, spec.depth), wallMat);
   walls.position.y = 0.55 + wallH * 0.5;
@@ -1362,64 +1802,80 @@ export function createAlpineBuilding(spec: BuildingSpec): THREE.Group {
   walls.receiveShadow = true;
   group.add(walls);
 
-  // 3. Steep gabled roof (extruded prism) + snow cap
-  const roofH = spec.height * 0.5;
-  const overhang = 0.45;
-  const halfD = spec.depth * 0.5 + overhang;
-  const roofShape = new THREE.Shape();
-  roofShape.moveTo(-halfD, 0);
-  roofShape.lineTo(0, roofH);
-  roofShape.lineTo(halfD, 0);
-  roofShape.lineTo(halfD - 0.18, -0.18);
-  roofShape.lineTo(0, roofH - 0.22);
-  roofShape.lineTo(-halfD + 0.18, -0.18);
-  roofShape.closePath();
+  if ((mapId === 'desert' || mapId === 'mud') && (spec.kind === 'saloon' || spec.kind === 'store')) {
+    // Flat adobe terrace roof with stepped western facade
+    const parapet = new THREE.Mesh(new THREE.BoxGeometry(spec.width + 0.2, 0.95, 0.36), wallMat);
+    parapet.position.set(0, 0.55 + wallH + 0.45, spec.depth * 0.5 - 0.12);
+    parapet.castShadow = true;
+    group.add(parapet);
 
-  const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
-    depth: spec.width + overhang * 2,
-    bevelEnabled: false,
-  });
-  roofGeo.rotateY(Math.PI / 2);
-  roofGeo.translate(-(spec.width * 0.5 + overhang), 0.55 + wallH - 0.05, 0);
-  const roofMesh = new THREE.Mesh(roofGeo, roofMat);
-  roofMesh.castShadow = true;
-  roofMesh.receiveShadow = true;
-  group.add(roofMesh);
+    const flatRoof = new THREE.Mesh(new THREE.BoxGeometry(spec.width + 0.2, 0.3, spec.depth + 0.2), roofMat);
+    flatRoof.position.y = 0.55 + wallH + 0.15;
+    flatRoof.castShadow = true;
+    group.add(flatRoof);
+  } else if (spec.kind === 'depot') {
+    const flatRoof = new THREE.Mesh(new THREE.BoxGeometry(spec.width + 0.4, 0.45, spec.depth + 0.4), roofMat);
+    flatRoof.position.y = 0.55 + wallH + 0.22;
+    flatRoof.castShadow = true;
+    group.add(flatRoof);
+  } else {
+    const roofH = spec.height * 0.5;
+    const overhang = 0.45;
+    const halfD = spec.depth * 0.5 + overhang;
+    const roofShape = new THREE.Shape();
+    roofShape.moveTo(-halfD, 0);
+    roofShape.lineTo(0, roofH);
+    roofShape.lineTo(halfD, 0);
+    roofShape.lineTo(halfD - 0.18, -0.18);
+    roofShape.lineTo(0, roofH - 0.22);
+    roofShape.lineTo(-halfD + 0.18, -0.18);
+    roofShape.closePath();
 
-  // Thick snow layer on roof
-  const snowShape = new THREE.Shape();
-  snowShape.moveTo(-halfD - 0.06, 0.04);
-  snowShape.lineTo(0, roofH + 0.05);
-  snowShape.lineTo(halfD + 0.06, 0.04);
-  snowShape.lineTo(halfD, 0.22);
-  snowShape.lineTo(0, roofH + 0.26);
-  snowShape.lineTo(-halfD, 0.22);
-  snowShape.closePath();
+    const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+      depth: spec.width + overhang * 2,
+      bevelEnabled: false,
+    });
+    roofGeo.rotateY(Math.PI / 2);
+    roofGeo.translate(-(spec.width * 0.5 + overhang), 0.55 + wallH - 0.05, 0);
+    const roofMesh = new THREE.Mesh(roofGeo, roofMat);
+    roofMesh.castShadow = true;
+    roofMesh.receiveShadow = true;
+    group.add(roofMesh);
 
-  const snowGeo = new THREE.ExtrudeGeometry(snowShape, {
-    depth: spec.width + overhang * 2 + 0.08,
-    bevelEnabled: true,
-    bevelThickness: 0.05,
-    bevelSize: 0.05,
-    bevelSegments: 2,
-  });
-  snowGeo.rotateY(Math.PI / 2);
-  snowGeo.translate(-(spec.width * 0.5 + overhang + 0.04), 0.55 + wallH - 0.05, 0);
-  const snowRoof = new THREE.Mesh(snowGeo, snowRoofMat);
-  snowRoof.castShadow = true;
-  snowRoof.receiveShadow = true;
-  group.add(snowRoof);
+    if (mapId === 'alpine') {
+      const snowRoofMat = new THREE.MeshStandardMaterial({ color: 0xf1f6fc, roughness: 0.88, metalness: 0.02 });
+      const snowShape = new THREE.Shape();
+      snowShape.moveTo(-halfD - 0.06, 0.04);
+      snowShape.lineTo(0, roofH + 0.05);
+      snowShape.lineTo(halfD + 0.06, 0.04);
+      snowShape.lineTo(halfD, 0.22);
+      snowShape.lineTo(0, roofH + 0.26);
+      snowShape.lineTo(-halfD, 0.22);
+      snowShape.closePath();
 
-  // 4. Brick chimney
-  const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.8, 0.7), stoneMat);
-  chimney.position.set(spec.width * 0.28, 0.55 + wallH + roofH * 0.55, -spec.depth * 0.18);
-  chimney.castShadow = true;
-  group.add(chimney);
+      const snowGeo = new THREE.ExtrudeGeometry(snowShape, {
+        depth: spec.width + overhang * 2 + 0.08,
+        bevelEnabled: true,
+        bevelThickness: 0.05,
+        bevelSize: 0.05,
+        bevelSegments: 2,
+      });
+      snowGeo.rotateY(Math.PI / 2);
+      snowGeo.translate(-(spec.width * 0.5 + overhang + 0.04), 0.55 + wallH - 0.05, 0);
+      const snowRoof = new THREE.Mesh(snowGeo, snowRoofMat);
+      snowRoof.castShadow = true;
+      snowRoof.receiveShadow = true;
+      group.add(snowRoof);
+    }
 
-  // 5. Glowing cozy windows & front door/garage bay
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.8, 0.7), stoneMat);
+    chimney.position.set(spec.width * 0.28, 0.55 + wallH + roofH * 0.55, -spec.depth * 0.18);
+    chimney.castShadow = true;
+    group.add(chimney);
+  }
+
   const frontZ = spec.depth * 0.5 + 0.03;
   if (spec.kind === 'garage') {
-    // Wide amber-framed plow bay door
     const bayFrame = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.25, 0.16), trimMat);
     bayFrame.position.set(0, 1.68, frontZ);
     group.add(bayFrame);
@@ -1435,7 +1891,6 @@ export function createAlpineBuilding(spec: BuildingSpec): THREE.Group {
     signBoard.position.set(0, 3.1, frontZ + 0.04);
     group.add(signBoard);
   } else {
-    // Cozy front door + glowing windows on front and sides
     const door = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.65, 0.12), trimMat);
     door.position.set(0, 1.38, frontZ);
     group.add(door);
@@ -1447,7 +1902,6 @@ export function createAlpineBuilding(spec: BuildingSpec): THREE.Group {
     winR.position.set(spec.width * 0.29, 1.85, frontZ);
     group.add(winL, winR);
 
-    // Side windows
     const sideWinGeo = new THREE.BoxGeometry(0.12, 0.85, 0.95);
     const sideL = new THREE.Mesh(sideWinGeo, windowMat);
     sideL.position.set(-spec.width * 0.5 - 0.02, 1.85, 0);
@@ -1459,9 +1913,92 @@ export function createAlpineBuilding(spec: BuildingSpec): THREE.Group {
   return group;
 }
 
-export function createTownMonument(): THREE.Group {
+export function createTownMonument(mapId: MapId = 'alpine'): THREE.Group {
+  const mon = getMapMonument(mapId);
   const group = new THREE.Group();
-  group.position.set(TOWN_MONUMENT.x, 0, TOWN_MONUMENT.z);
+  group.position.set(mon.x, 0, mon.z);
+
+  if (mapId === 'desert' || mapId === 'mud') {
+    const rockMat = new THREE.MeshStandardMaterial({ color: mapId === 'mud' ? 0x7a5438 : 0xa45437, roughness: 0.9, flatShading: true });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4428, roughness: 0.85 });
+    const tankMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.45, metalness: 0.25 });
+
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.75, 0.75, 8), rockMat);
+    plinth.position.y = 0.375;
+    plinth.castShadow = true;
+    group.add(plinth);
+
+    for (const [lx, lz] of [[-0.9, -0.9], [0.9, -0.9], [-0.9, 0.9], [0.9, 0.9]]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 3.6, 8), woodMat);
+      leg.position.set(lx, 2.2, lz);
+      leg.castShadow = true;
+      group.add(leg);
+    }
+
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.45, 2.1, 14), tankMat);
+    tank.position.y = 4.6;
+    tank.castShadow = true;
+    group.add(tank);
+
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.65, 1.15, 14), woodMat);
+    roof.position.y = 6.2;
+    group.add(roof);
+    return group;
+  }
+
+  if (mapId === 'flood') {
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.65 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.6 });
+    const lightMat = new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0x38bdf8, emissiveIntensity: 2.0 });
+
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.5, 0.9, 12), stoneMat);
+    base.position.y = 0.45;
+    group.add(base);
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.25, 4.6, 12), stoneMat);
+    tower.position.y = 3.2;
+    tower.castShadow = true;
+    group.add(tower);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(1.06, 1.14, 1.2, 12), stripeMat);
+    band.position.y = 3.0;
+    group.add(band);
+    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.9, 10), lightMat);
+    lantern.position.y = 5.95;
+    group.add(lantern);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.0, 1.0, 10), stripeMat);
+    roof.position.y = 6.85;
+    group.add(roof);
+    return group;
+  }
+
+  if (mapId === 'quarry' || mapId === 'volcano') {
+    const concreteMat = new THREE.MeshStandardMaterial({ color: mapId === 'volcano' ? 0x2f2727 : 0x475569, roughness: 0.88 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: mapId === 'volcano' ? 0xf97316 : 0xf59e0b, roughness: 0.4, metalness: 0.65 });
+    const beaconMat = new THREE.MeshStandardMaterial({
+      color: mapId === 'volcano' ? 0xfb923c : 0x38bdf8,
+      emissive: mapId === 'volcano' ? 0xea580c : 0x0ea5e9,
+      emissiveIntensity: 1.9,
+    });
+
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.65, 0.9, 8), concreteMat);
+    base.position.y = 0.45;
+    base.castShadow = true;
+    group.add(base);
+
+    const mast = new THREE.Mesh(new THREE.BoxGeometry(1.2, 5.2, 1.2), steelMat);
+    mast.position.y = 3.5;
+    mast.castShadow = true;
+    group.add(mast);
+
+    const gantry = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.75, 1.1), concreteMat);
+    gantry.position.set(0.6, 5.8, 0);
+    gantry.castShadow = true;
+    group.add(gantry);
+
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.65, 0), beaconMat);
+    core.position.set(0, 6.75, 0);
+    group.add(core);
+    return group;
+  }
 
   const stoneMat = new THREE.MeshStandardMaterial({ color: 0x6b7480, roughness: 0.9, metalness: 0.04 });
   const timberMat = new THREE.MeshStandardMaterial({ color: 0x5c3d28, roughness: 0.78 });
@@ -1473,7 +2010,6 @@ export function createTownMonument(): THREE.Group {
     roughness: 0.25,
   });
 
-  // Octagonal stone base
   const base = new THREE.Mesh(new THREE.CylinderGeometry(2.35, 2.55, 0.75, 8), stoneMat);
   base.position.y = 0.375;
   base.castShadow = true;
@@ -1484,20 +2020,17 @@ export function createTownMonument(): THREE.Group {
   snowRim.position.y = 0.8;
   group.add(snowRim);
 
-  // Clocktower column
   const tower = new THREE.Mesh(new THREE.BoxGeometry(1.5, 4.2, 1.5), timberMat);
   tower.position.y = 2.9;
   tower.castShadow = true;
   group.add(tower);
 
-  // Glowing clock faces on all 4 sides
   const clockFace = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.9, 0.9), clockGlow);
   clockFace.position.y = 4.25;
   const clockFace2 = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 1.58), clockGlow);
   clockFace2.position.y = 4.25;
   group.add(clockFace, clockFace2);
 
-  // Steep alpine spire + snow cap
   const spire = new THREE.Mesh(new THREE.ConeGeometry(1.35, 2.3, 4), stoneMat);
   spire.rotation.y = Math.PI / 4;
   spire.position.y = 6.1;
@@ -1512,21 +2045,27 @@ export function createTownMonument(): THREE.Group {
   return group;
 }
 
-export function createWoodenBridge(spec: BridgeSpec): THREE.Group {
+export function createWoodenBridge(spec: BridgeSpec, mapId: MapId = 'alpine'): THREE.Group {
   const group = new THREE.Group();
   group.position.set(spec.x, 0.04, spec.z);
 
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5236, roughness: 0.84, metalness: 0.04 });
-  const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x4b3221, roughness: 0.88 });
+  const isSteelBridge = mapId === 'quarry' || mapId === 'volcano' || mapId === 'flood';
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: mapId === 'quarry' || mapId === 'volcano' ? 0x475569 : mapId === 'flood' ? 0xcbd5e1 : mapId === 'desert' || mapId === 'mud' ? 0x9c6644 : 0x7a5236,
+    roughness: isSteelBridge ? 0.55 : 0.84,
+    metalness: isSteelBridge ? 0.45 : 0.04,
+  });
+  const darkWoodMat = new THREE.MeshStandardMaterial({
+    color: mapId === 'volcano' ? 0xf97316 : mapId === 'quarry' ? 0xf59e0b : mapId === 'flood' ? 0x2563eb : mapId === 'desert' || mapId === 'mud' ? 0x6b3e26 : 0x4b3221,
+    roughness: 0.72,
+  });
   const snowMat = new THREE.MeshStandardMaterial({ color: 0xf1f6fc, roughness: 0.88 });
 
-  // Deck base
   const deck = new THREE.Mesh(new THREE.BoxGeometry(spec.length, 0.24, spec.width), woodMat);
   deck.position.y = 0.02;
   deck.receiveShadow = true;
   group.add(deck);
 
-  // Timber guardrails on north & south edges of the bridge
   const railZ = spec.width * 0.5 - 0.22;
   for (const side of [-1, 1]) {
     const rail = new THREE.Mesh(new THREE.BoxGeometry(spec.length, 0.16, 0.2), darkWoodMat);
@@ -1534,9 +2073,11 @@ export function createWoodenBridge(spec: BridgeSpec): THREE.Group {
     rail.castShadow = true;
     group.add(rail);
 
-    const railSnow = new THREE.Mesh(new THREE.BoxGeometry(spec.length - 0.2, 0.09, 0.24), snowMat);
-    railSnow.position.set(0, 0.96, side * railZ);
-    group.add(railSnow);
+    if (mapId === 'alpine') {
+      const railSnow = new THREE.Mesh(new THREE.BoxGeometry(spec.length - 0.2, 0.09, 0.24), snowMat);
+      railSnow.position.set(0, 0.96, side * railZ);
+      group.add(railSnow);
+    }
 
     for (let px = -spec.length * 0.42; px <= spec.length * 0.42 + 0.01; px += spec.length * 0.28) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.95, 0.24), darkWoodMat);
@@ -1590,10 +2131,137 @@ export function createStreetLamps(lamps: LampSpec[]): THREE.Group {
   return group;
 }
 
-export function createPineTreesInstanced(trees: TreePlacement[]): THREE.Group {
+export function createPineTreesInstanced(trees: TreePlacement[], mapId: MapId = 'alpine'): THREE.Group {
   const group = new THREE.Group();
   const count = trees.length;
   if (count === 0) return group;
+
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+
+  if (mapId === 'desert') {
+    // Saguaro Desert Cacti + Sandstone Boulders
+    const cactusCount = Math.ceil(count * 0.65);
+    const rockCount = count - cactusCount;
+
+    const stemGeo = new THREE.CylinderGeometry(0.24, 0.28, 3.1, 8);
+    stemGeo.translate(0, 1.55, 0);
+    const armGeo = new THREE.BoxGeometry(1.1, 0.26, 0.28);
+    armGeo.translate(0, 1.8, 0);
+    const tipGeo = new THREE.CylinderGeometry(0.16, 0.18, 0.85, 7);
+    tipGeo.translate(0.46, 2.2, 0);
+
+    const cactusMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84, flatShading: true });
+    const stems = new THREE.InstancedMesh(stemGeo, cactusMat, cactusCount);
+    const arms = new THREE.InstancedMesh(armGeo, cactusMat, cactusCount);
+    const tips = new THREE.InstancedMesh(tipGeo, cactusMat, cactusCount);
+    stems.castShadow = true;
+    arms.castShadow = true;
+    tips.castShadow = true;
+
+    for (let i = 0; i < cactusCount; i++) {
+      const t = trees[i];
+      dummy.position.set(t.x, 0.1, t.z);
+      dummy.rotation.set(0, (i * 1.6) % (Math.PI * 2), 0);
+      dummy.scale.set(t.scale, t.scale, t.scale);
+      dummy.updateMatrix();
+      stems.setMatrixAt(i, dummy.matrix);
+      arms.setMatrixAt(i, dummy.matrix);
+      tips.setMatrixAt(i, dummy.matrix);
+
+      color.setHex(i % 2 === 0 ? 0x3f8449 : 0x4e9654);
+      stems.setColorAt(i, color);
+      arms.setColorAt(i, color);
+      tips.setColorAt(i, color);
+    }
+    [stems, arms, tips].forEach((inst) => {
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.computeBoundingSphere();
+    });
+    group.add(stems, arms, tips);
+
+    if (rockCount > 0) {
+      const rockGeo = new THREE.DodecahedronGeometry(0.95, 0);
+      rockGeo.translate(0, 0.55, 0);
+      const rockMat = new THREE.MeshStandardMaterial({ color: 0xb66242, roughness: 0.92, flatShading: true });
+      const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+      rocks.castShadow = true;
+      for (let i = 0; i < rockCount; i++) {
+        const t = trees[cactusCount + i];
+        dummy.position.set(t.x, 0.05, t.z);
+        dummy.rotation.set(i * 0.4, i * 1.2, 0);
+        dummy.scale.set(t.scale * 1.1, t.scale * 0.72, t.scale * 0.95);
+        dummy.updateMatrix();
+        rocks.setMatrixAt(i, dummy.matrix);
+      }
+      rocks.instanceMatrix.needsUpdate = true;
+      rocks.computeBoundingSphere();
+      group.add(rocks);
+    }
+    return group;
+  }
+
+  if (mapId === 'flood') {
+    // Coastal Palm Trees
+    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 3.8, 7);
+    trunkGeo.translate(0, 1.9, 0);
+    const crownGeo = new THREE.ConeGeometry(1.7, 1.25, 7);
+    crownGeo.translate(0, 3.85, 0);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7c5539, roughness: 0.88 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75, flatShading: true });
+
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
+    const crowns = new THREE.InstancedMesh(crownGeo, leafMat, count);
+    trunks.castShadow = true;
+    crowns.castShadow = true;
+
+    for (let i = 0; i < count; i++) {
+      const t = trees[i];
+      dummy.position.set(t.x, 0.1, t.z);
+      dummy.rotation.set((i % 3 - 1) * 0.06, (i * 1.37) % (Math.PI * 2), (i % 2 - 0.5) * 0.06);
+      dummy.scale.set(t.scale, t.scale, t.scale);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(i, dummy.matrix);
+      crowns.setMatrixAt(i, dummy.matrix);
+      color.setHex(t.tint);
+      crowns.setColorAt(i, color);
+    }
+    trunks.instanceMatrix.needsUpdate = true;
+    crowns.instanceMatrix.needsUpdate = true;
+    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+    trunks.computeBoundingSphere();
+    crowns.computeBoundingSphere();
+    group.add(trunks, crowns);
+    return group;
+  }
+
+  if (mapId === 'quarry' || mapId === 'mud' || mapId === 'volcano') {
+    const geo = mapId === 'volcano'
+      ? new THREE.ConeGeometry(0.95, 2.8, 5)
+      : new THREE.DodecahedronGeometry(1.05, 0);
+    geo.translate(0, mapId === 'volcano' ? 1.3 : 0.65, 0);
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
+    const boulders = new THREE.InstancedMesh(geo, mat, count);
+    boulders.castShadow = true;
+    boulders.receiveShadow = true;
+
+    for (let i = 0; i < count; i++) {
+      const t = trees[i];
+      dummy.position.set(t.x, 0.05, t.z);
+      dummy.rotation.set(mapId === 'volcano' ? 0 : i * 0.3, i * 1.1, mapId === 'volcano' ? 0 : i * 0.2);
+      dummy.scale.set(t.scale * 1.12, t.scale * (mapId === 'volcano' ? 1.15 : 0.78), t.scale * 1.0);
+      dummy.updateMatrix();
+      boulders.setMatrixAt(i, dummy.matrix);
+      color.setHex(t.tint);
+      boulders.setColorAt(i, color);
+    }
+    boulders.instanceMatrix.needsUpdate = true;
+    if (boulders.instanceColor) boulders.instanceColor.needsUpdate = true;
+    boulders.computeBoundingSphere();
+    group.add(boulders);
+    return group;
+  }
 
   const trunkGeo = new THREE.CylinderGeometry(0.22, 0.34, 1.5, 7);
   trunkGeo.translate(0, 0.75, 0);
@@ -1634,9 +2302,6 @@ export function createPineTreesInstanced(trees: TreePlacement[]): THREE.Group {
   caps.castShadow = true;
   b1.receiveShadow = true;
 
-  const dummy = new THREE.Object3D();
-  const color = new THREE.Color();
-
   for (let i = 0; i < count; i++) {
     const t = trees[i];
     dummy.position.set(t.x, 0.15, t.z);
@@ -1668,22 +2333,40 @@ export function createPineTreesInstanced(trees: TreePlacement[]): THREE.Group {
   return group;
 }
 
-export function createSnowdriftMesh(isGolden = false): THREE.Group {
+export function createSnowdriftMesh(isGolden = false, mapId: MapId = 'alpine'): THREE.Group {
   const g = new THREE.Group();
+  const basePalette: Record<MapId, number> = {
+    alpine: 0xf4f9ff,
+    desert: 0xe8b57d,
+    mud: 0x6b442a,
+    flood: 0x38bdf8,
+    quarry: 0x6b6054,
+    volcano: 0x453d3d,
+  };
+  const gemPalette: Record<MapId, [number, number]> = {
+    alpine: [0xbae6fd, 0x38bdf8],
+    desert: [0xfdba74, 0xea580c],
+    mud: [0xfbbf24, 0xb45309],
+    flood: [0xe0f2fe, 0x0284c7],
+    quarry: [0xfb7185, 0xe11d48],
+    volcano: [0xfb923c, 0xea580c],
+  };
+
+  const baseColor = isGolden ? 0xfff3d6 : basePalette[mapId];
   const snowMat = new THREE.MeshStandardMaterial({
-    color: isGolden ? 0xfff3d6 : 0xf4f9ff,
-    roughness: 0.82,
-    metalness: isGolden ? 0.12 : 0.02,
+    color: baseColor,
+    roughness: mapId === 'flood' && !isGolden ? 0.14 : mapId === 'mud' && !isGolden ? 0.45 : 0.85,
+    metalness: isGolden ? 0.14 : mapId === 'flood' ? 0.18 : 0.02,
     flatShading: true,
   });
+  const [gemColor, gemEmissive] = isGolden ? [0xfef08a, 0xf59e0b] : gemPalette[mapId];
   const sparkleMat = new THREE.MeshStandardMaterial({
-    color: isGolden ? 0xfef08a : 0xbae6fd,
-    emissive: isGolden ? 0xf59e0b : 0x38bdf8,
-    emissiveIntensity: isGolden ? 1.15 : 0.55,
+    color: gemColor,
+    emissive: gemEmissive,
+    emissiveIntensity: isGolden ? 1.15 : 0.65,
     roughness: 0.25,
   });
 
-  // 3-lobe sculpted snowdrift pile
   const scaleMul = isGolden ? 1.18 : 1.0;
   const main = new THREE.Mesh(new THREE.DodecahedronGeometry(1.05 * scaleMul, 1), snowMat);
   main.scale.set(1.25, 0.62, 1.05);
@@ -1703,7 +2386,6 @@ export function createSnowdriftMesh(isGolden = false): THREE.Group {
   side2.castShadow = true;
   g.add(side2);
 
-  // Ice-crystal or Golden star-gem topper
   const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(isGolden ? 0.42 : 0.28, 0), sparkleMat);
   crystal.position.set(0, isGolden ? 1.48 : 1.32, 0);
   g.add(crystal);

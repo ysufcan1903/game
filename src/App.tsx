@@ -1,16 +1,31 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Check } from 'lucide-react';
 import { SnowPlowEngine } from './game/SnowPlowEngine';
-import { GameHudSnapshot, GameScreen, PersistentSave, UpgradeKey, VehicleId, createDefaultSave, loadSave } from './game/types';
+import { LanguageCode, detectDefaultLanguage, getStrings } from './game/i18n';
+import {
+  GameHudSnapshot,
+  GameScreen,
+  MapId,
+  ModSlot,
+  PersistentSave,
+  UpgradeKey,
+  VehicleId,
+  createDefaultSave,
+  loadSave,
+} from './game/types';
 import { TitleOverlay } from './components/TitleOverlay';
 import { GameHud } from './components/GameHud';
-import { ShopModal } from './components/ShopModal';
+import { ShopModal, ShopTab } from './components/ShopModal';
 import { TouchControls, TouchInputPayload } from './components/TouchControls';
 
 const INITIAL_HUD: GameHudSnapshot = {
   screen: 'title',
+  language: detectDefaultLanguage(),
+  mapId: 'alpine',
+  mapName: 'Snowy Village',
+  debrisName: 'Powder Snow',
   shiftNumber: 1,
-  shiftTitle: 'Crisp Morning Flurry',
+  shiftTitle: 'Morning Shift',
   timeRemaining: 95,
   clearedPercent: 0,
   targetPercent: 72,
@@ -42,6 +57,7 @@ export default function App() {
 
   const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
   const [saveSnapshot, setSaveSnapshot] = useState<PersistentSave>(() => loadSave() ?? createDefaultSave());
+  const [shopInitialTab, setShopInitialTab] = useState<ShopTab>('vehicles');
   const [contextLost, setContextLost] = useState(false);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -87,8 +103,9 @@ export default function App() {
   }, [refreshSave]);
 
   const handleOpenShopFrom = useCallback(
-    (origin: GameScreen) => {
+    (origin: GameScreen, tab: ShopTab = 'vehicles') => {
       shopOriginRef.current = origin;
+      setShopInitialTab(tab);
       refreshSave();
       engineRef.current?.setScreen('shop');
     },
@@ -97,6 +114,7 @@ export default function App() {
 
   const handleToggleShop = useCallback(() => {
     refreshSave();
+    setShopInitialTab('vehicles');
     if (hud.screen !== 'shop') {
       shopOriginRef.current = hud.screen === 'paused' ? 'playing' : hud.screen;
     }
@@ -133,6 +151,38 @@ export default function App() {
     [refreshSave],
   );
 
+  const handleSelectMod = useCallback(
+    (slot: ModSlot, id: string) => {
+      engineRef.current?.selectOrBuyMod(slot, id);
+      refreshSave();
+    },
+    [refreshSave],
+  );
+
+  const handleSelectMap = useCallback(
+    (mapId: MapId) => {
+      engineRef.current?.selectOrBuyMap(mapId);
+      refreshSave();
+    },
+    [refreshSave],
+  );
+
+  const handleSelectLanguage = useCallback(
+    (lang: LanguageCode) => {
+      engineRef.current?.setLanguage(lang);
+      refreshSave();
+    },
+    [refreshSave],
+  );
+
+  const handlePurchaseIap = useCallback(
+    (packId: string) => {
+      engineRef.current?.purchaseIapPack(packId);
+      refreshSave();
+    },
+    [refreshSave],
+  );
+
   const handleTouchChange = useCallback((input: TouchInputPayload) => {
     engineRef.current?.setTouchInput(input);
   }, []);
@@ -144,6 +194,8 @@ export default function App() {
   const handleHonk = useCallback(() => {
     engineRef.current?.honkHorn();
   }, []);
+
+  const s = getStrings(hud.language);
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#121c2b]">
@@ -166,9 +218,13 @@ export default function App() {
         <TitleOverlay
           highestShift={saveSnapshot.highestShift}
           coins={hud.coins}
+          selectedMap={saveSnapshot.selectedMap}
+          language={saveSnapshot.language}
           stats={saveSnapshot.stats}
           onStart={handleStart}
-          onOpenShop={() => handleOpenShopFrom('title')}
+          onOpenShop={() => handleOpenShopFrom('title', 'vehicles')}
+          onSelectMap={handleSelectMap}
+          onSelectLanguage={handleSelectLanguage}
         />
       )}
 
@@ -180,6 +236,7 @@ export default function App() {
             showTouchControls={showTouchControls}
             onToggleTouchControls={() => setShowTouchControls((prev) => !prev)}
             onToggleShop={handleToggleShop}
+            onOpenStore={() => handleOpenShopFrom('playing', 'store')}
             onTogglePause={() => engineRef.current?.togglePause()}
             onToggleMute={() => engineRef.current?.toggleMute()}
             onHonk={handleHonk}
@@ -190,6 +247,7 @@ export default function App() {
               onTouchChange={handleTouchChange}
               boostCharge={hud.boostCharge}
               overdriveActive={hud.overdriveRemaining > 0}
+              language={hud.language}
             />
           )}
         </>
@@ -199,9 +257,14 @@ export default function App() {
       {hud.screen === 'shop' && (
         <ShopModal
           save={saveSnapshot}
+          initialTab={shopInitialTab}
           onBuyUpgrade={handleBuyUpgrade}
           onSelectVehicle={handleSelectVehicle}
           onSelectPaint={handleSelectPaint}
+          onSelectMod={handleSelectMod}
+          onSelectMap={handleSelectMap}
+          onSelectLanguage={handleSelectLanguage}
+          onPurchaseIap={handlePurchaseIap}
           onClose={handleCloseShop}
         />
       )}
@@ -210,14 +273,14 @@ export default function App() {
       {hud.screen === 'paused' && (
         <div className="absolute inset-0 z-30 bg-[#0b121d]/75 flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#152030] border border-white/15 rounded-2xl p-6 text-center">
-            <h2 className="font-display text-2xl font-bold text-white">Shift Paused</h2>
+            <h2 className="font-display text-2xl font-bold text-white">{s.pausedTitle}</h2>
             <p className="text-sm text-slate-300 mt-1">
-              Shift {hud.shiftNumber} · {hud.clearedPercent}% cleared · {hud.activeVehicleName}
+              {hud.mapName} · {hud.clearedPercent}% {s.clearedWord} · {hud.activeVehicleName}
             </p>
 
             {hud.missions.length > 0 && (
               <div className="mt-4 bg-[#101926] border border-white/10 rounded-xl p-3 text-left space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-400">Shift Contracts</div>
+                <div className="text-[11px] font-semibold text-slate-400">{s.contractsLabel}</div>
                 {hud.missions.map((m) => (
                   <div
                     key={m.id}
@@ -243,28 +306,28 @@ export default function App() {
                 onClick={() => engineRef.current?.setScreen('playing')}
                 className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm cursor-pointer"
               >
-                Resume Shift
+                {s.resumeShift}
               </button>
               <button
                 type="button"
-                onClick={handleToggleShop}
+                onClick={() => handleOpenShopFrom('paused', 'vehicles')}
                 className="w-full py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-white font-semibold text-sm cursor-pointer"
               >
-                Open Garage Shop
+                {s.garageAndMods}
               </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.startNewShift(hud.shiftNumber)}
                 className="w-full py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-slate-200 font-semibold text-sm cursor-pointer"
               >
-                Restart Shift
+                {s.restartShift}
               </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.resetCareerProgress()}
                 className="w-full py-2.5 rounded-xl text-xs text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 transition-colors cursor-pointer mt-1"
               >
-                Reset Career Progress
+                {s.resetCareer}
               </button>
             </div>
           </div>
@@ -276,41 +339,41 @@ export default function App() {
         <div className="absolute inset-0 z-30 bg-[#0b121d]/80 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#152030] border border-amber-400/35 rounded-2xl p-6 sm:p-7 text-center">
             <p className="text-xs font-semibold text-emerald-300 tracking-wide">
-              {hud.lastShiftPerfection ? '100% Town Perfection' : 'Shift Complete'}
+              {hud.lastShiftPerfection ? s.perfectionTitle : s.shiftComplete}
             </p>
             <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white mt-1">
-              {hud.shiftTitle} Cleared
+              {s.modeCleared(hud.mapName)}
             </h2>
 
             <div className="mt-5 grid grid-cols-3 gap-2.5 bg-[#101926] border border-white/10 rounded-xl p-4">
               <div>
-                <span className="text-[11px] text-slate-400 block">Cleared</span>
+                <span className="text-[11px] text-slate-400 block">{s.clearedStat}</span>
                 <span className="font-mono-num text-lg font-bold text-white">{hud.clearedPercent}%</span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block">Shift Bonus</span>
+                <span className="text-[11px] text-slate-400 block">{s.shiftBonusStat}</span>
                 <span className="font-mono-num text-lg font-bold text-amber-300">+${hud.lastShiftBonus}</span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block">Total Coins</span>
-                <span className="font-mono-num text-lg font-bold text-emerald-300">${hud.coins}</span>
+                <span className="text-[11px] text-slate-400 block">{s.totalCoinsStat}</span>
+                <span className="font-mono-num text-lg font-bold text-emerald-300">${hud.coins.toLocaleString()}</span>
               </div>
             </div>
 
             <div className="mt-6 flex flex-col sm:flex-row gap-2.5">
               <button
                 type="button"
-                onClick={() => handleOpenShopFrom('shiftComplete')}
+                onClick={() => handleOpenShopFrom('shiftComplete', 'vehicles')}
                 className="flex-1 py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-white font-semibold text-sm cursor-pointer"
               >
-                Garage Shop
+                {s.garageAndMods}
               </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.startNewShift(hud.shiftNumber + 1)}
                 className="flex-1 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm cursor-pointer"
               >
-                Start Shift {hud.shiftNumber + 1}
+                {s.nextShift(hud.shiftNumber + 1)}
               </button>
             </div>
           </div>
@@ -322,29 +385,29 @@ export default function App() {
         <div className="absolute inset-0 z-30 bg-[#0b121d]/80 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#152030] border border-rose-400/35 rounded-2xl p-6 sm:p-7 text-center">
             <p className="text-xs font-semibold text-rose-300 tracking-wide">
-              Storm Window Closed
+              {s.shiftFailedTitle}
             </p>
             <h2 className="font-display text-2xl font-extrabold text-white mt-1">
-              Roads Still Snowed In
+              {s.roadsBlocked}
             </h2>
             <p className="text-sm text-slate-300 mt-2">
-              You cleared {hud.clearedPercent}% of Frostcrest ({hud.targetPercent}% needed) and kept all ${hud.coins} earned. Visit the shop or try again!
+              {s.failedDesc(hud.clearedPercent, hud.mapName, hud.targetPercent, hud.coins)}
             </p>
 
             <div className="mt-6 flex flex-col sm:flex-row gap-2.5">
               <button
                 type="button"
-                onClick={() => handleOpenShopFrom('shiftFailed')}
+                onClick={() => handleOpenShopFrom('shiftFailed', 'vehicles')}
                 className="flex-1 py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-white font-semibold text-sm cursor-pointer"
               >
-                Garage Shop
+                {s.garageAndMods}
               </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.startNewShift(hud.shiftNumber)}
                 className="flex-1 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm cursor-pointer"
               >
-                Retry Shift {hud.shiftNumber}
+                {s.retryShift(hud.shiftNumber)}
               </button>
             </div>
           </div>

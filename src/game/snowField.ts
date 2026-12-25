@@ -6,6 +6,7 @@ import {
   isCreekAt,
   isOnBridge,
 } from './townMap';
+import { MapId } from './types';
 
 export interface ClearResult {
   cellsCleared: number;
@@ -18,7 +19,7 @@ export class SnowField {
   public readonly span = SNOW_WORLD_SPAN;
   public readonly cellSize = SNOW_WORLD_SPAN / SNOW_GRID_SIZE;
 
-  // R: snow depth (0..255), G: pushed snow berm (0..255), B: road mask (255=road, 0=ground), A: salt warmth (0..255)
+  // R: debris depth (0..255), G: pushed berm (0..255), B: road mask (255=road, 0=ground), A: spray/wash warmth (0..255)
   public readonly data: Uint8Array;
   public readonly texture: THREE.DataTexture;
 
@@ -28,11 +29,12 @@ export class SnowField {
   private readonly salt: Float32Array;
   private readonly roadMask: Uint8Array;
 
+  private mapId: MapId = 'alpine';
   private totalRoadSnowTarget = 0;
   private currentRoadSnowSum = 0;
   private dirty = true;
 
-  constructor() {
+  constructor(initialMap: MapId = 'alpine') {
     const count = this.size * this.size;
     this.data = new Uint8Array(count * 4);
     this.snow = new Float32Array(count);
@@ -41,24 +43,30 @@ export class SnowField {
     this.salt = new Float32Array(count);
     this.roadMask = new Uint8Array(count);
 
-    for (let gz = 0; gz < this.size; gz++) {
-      for (let gx = 0; gx < this.size; gx++) {
-        const idx = gz * this.size + gx;
-        const wx = this.gridToWorld(gx);
-        const wz = this.gridToWorld(gz);
-        const dRoad = distanceToRoad(wx, wz);
-        const onCreek = isCreekAt(wx, wz) && !isOnBridge(wx, wz);
-        const isRoad = dRoad <= 0.15 && !onCreek;
-        this.roadMask[idx] = isRoad ? 1 : 0;
-      }
-    }
-
     this.texture = new THREE.DataTexture(this.data, this.size, this.size, THREE.RGBAFormat);
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.magFilter = THREE.LinearFilter;
     this.texture.wrapS = THREE.ClampToEdgeWrapping;
     this.texture.wrapT = THREE.ClampToEdgeWrapping;
-    this.texture.needsUpdate = true;
+
+    this.setMap(initialMap);
+  }
+
+  public setMap(mapId: MapId): void {
+    this.mapId = mapId;
+    for (let gz = 0; gz < this.size; gz++) {
+      for (let gx = 0; gx < this.size; gx++) {
+        const idx = gz * this.size + gx;
+        const wx = this.gridToWorld(gx);
+        const wz = this.gridToWorld(gz);
+        const dRoad = distanceToRoad(wx, wz, mapId);
+        const onCreek = isCreekAt(wx, wz, mapId) && !isOnBridge(wx, wz, mapId);
+        const isRoad = dRoad <= 0.15 && !onCreek;
+        this.roadMask[idx] = isRoad ? 1 : 0;
+      }
+    }
+    this.dirty = true;
+    this.syncTextureIfNeeded();
   }
 
   public gridToWorld(g: number): number {
@@ -78,7 +86,7 @@ export class SnowField {
         const idx = gz * this.size + gx;
         const wx = this.gridToWorld(gx);
         const wz = this.gridToWorld(gz);
-        const onCreek = isCreekAt(wx, wz) && !isOnBridge(wx, wz);
+        const onCreek = isCreekAt(wx, wz, this.mapId) && !isOnBridge(wx, wz, this.mapId);
 
         this.berm[idx] = 0;
         this.salt[idx] = 0;
@@ -89,7 +97,6 @@ export class SnowField {
           continue;
         }
 
-        // Gentle organic variation in snow depth across town
         const wave =
           Math.sin(wx * 0.19 + wz * 0.11) * 0.08 +
           Math.cos(wx * 0.07 - wz * 0.23) * 0.07;
@@ -127,7 +134,7 @@ export class SnowField {
   }
 
   /**
-   * Carves snow along the plow blade line and pushes small snow berms to the sides.
+   * Carves snow/dust/mud along the plow blade line and pushes small berms to the sides.
    */
   public plowBlade(
     bladeCenterX: number,
@@ -164,7 +171,6 @@ export class SnowField {
 
         const absRight = Math.abs(alongRight);
 
-        // Inside the plow blade swath
         if (absRight <= halfWidth && alongForward >= -0.95 && alongForward <= 0.95) {
           const idx = gz * this.size + gx;
           const prev = this.snow[idx];
@@ -191,7 +197,6 @@ export class SnowField {
           alongForward >= -0.7 &&
           alongForward <= 0.55
         ) {
-          // Deposit a subtle pushed snow berm along the edge of the blade
           const idx = gz * this.size + gx;
           if (this.roadMask[idx] === 0 && this.berm[idx] < 0.72) {
             this.berm[idx] = Math.min(0.75, this.berm[idx] + 0.12);
@@ -201,9 +206,8 @@ export class SnowField {
       }
     }
 
-    // Heated Salt Spreader melts trailing snow behind the rear axle
     if (saltLevel > 1) {
-      const saltRadius = 1.0 + (saltLevel - 1) * 0.48;
+      const saltRadius = 1.0 + (saltLevel - 1) * 0.45;
       const sMinGx = Math.max(0, this.worldToGrid(saltCenterX - saltRadius));
       const sMaxGx = Math.min(this.size - 1, this.worldToGrid(saltCenterX + saltRadius));
       const sMinGz = Math.max(0, this.worldToGrid(saltCenterZ - saltRadius));
@@ -219,7 +223,7 @@ export class SnowField {
             const idx = gz * this.size + gx;
             this.salt[idx] = 1.0;
             if (this.snow[idx] > 0.02) {
-              const melt = Math.min(this.snow[idx], 0.35 + saltLevel * 0.12);
+              const melt = Math.min(this.snow[idx], 0.35 + saltLevel * 0.11);
               this.snow[idx] -= melt;
               if (this.roadMask[idx] === 1) {
                 roadSnowCleared += melt;
@@ -234,15 +238,14 @@ export class SnowField {
       }
     }
 
-    // Thermal Defrost Chassis passively melts edges around the truck
     if (thermalLevel > 1) {
-      const heatRadius = halfWidth + 0.55 + (thermalLevel - 1) * 0.28;
+      const heatRadius = halfWidth + 0.5 + (thermalLevel - 1) * 0.25;
       const hMinGx = Math.max(0, this.worldToGrid(bladeCenterX - heatRadius));
       const hMaxGx = Math.min(this.size - 1, this.worldToGrid(bladeCenterX + heatRadius));
       const hMinGz = Math.max(0, this.worldToGrid(bladeCenterZ - heatRadius));
       const hMaxGz = Math.min(this.size - 1, this.worldToGrid(bladeCenterZ + heatRadius));
       const hrSq = heatRadius * heatRadius;
-      const meltPower = 0.08 + (thermalLevel - 1) * 0.05;
+      const meltPower = 0.07 + (thermalLevel - 1) * 0.045;
 
       for (let gz = hMinGz; gz <= hMaxGz; gz++) {
         const wz = this.gridToWorld(gz);
@@ -266,7 +269,8 @@ export class SnowField {
       }
     }
 
-    const coinsEarned = roadSnowCleared * 1.15 + (snowVolumeCleared - roadSnowCleared) * 0.25;
+    // Tight economy: players earn ~$75-$140 in Shift 1 and must grind for expensive rigs & upgrades
+    const coinsEarned = roadSnowCleared * 0.45 + (snowVolumeCleared - roadSnowCleared) * 0.1;
     return { cellsCleared, snowVolumeCleared, coinsEarned };
   }
 
@@ -331,30 +335,75 @@ export class SnowField {
 
         if (isRoad) {
           if (snowVal > 0.14) {
-            // Uncleared snow on road (bright icy cyan-white)
-            pixels[p] = 226;
-            pixels[p + 1] = 240;
-            pixels[p + 2] = 254;
+            if (this.mapId === 'desert') {
+              pixels[p] = 242;
+              pixels[p + 1] = 202;
+              pixels[p + 2] = 148;
+            } else if (this.mapId === 'mud') {
+              pixels[p] = 138;
+              pixels[p + 1] = 96;
+              pixels[p + 2] = 64;
+            } else if (this.mapId === 'flood') {
+              pixels[p] = 96;
+              pixels[p + 1] = 186;
+              pixels[p + 2] = 238;
+            } else if (this.mapId === 'quarry') {
+              pixels[p] = 176;
+              pixels[p + 1] = 158;
+              pixels[p + 2] = 138;
+            } else if (this.mapId === 'volcano') {
+              pixels[p] = 112;
+              pixels[p + 1] = 104;
+              pixels[p + 2] = 104;
+            } else {
+              pixels[p] = 226;
+              pixels[p + 1] = 240;
+              pixels[p + 2] = 254;
+            }
             pixels[p + 3] = 255;
           } else {
-            // Cleared dark asphalt road
-            pixels[p] = 44;
-            pixels[p + 1] = 57;
-            pixels[p + 2] = 74;
+            if (this.mapId === 'desert') {
+              pixels[p] = 84; pixels[p + 1] = 62; pixels[p + 2] = 52;
+            } else if (this.mapId === 'mud') {
+              pixels[p] = 74; pixels[p + 1] = 56; pixels[p + 2] = 44;
+            } else if (this.mapId === 'flood') {
+              pixels[p] = 52; pixels[p + 1] = 64; pixels[p + 2] = 78;
+            } else if (this.mapId === 'volcano') {
+              pixels[p] = 42; pixels[p + 1] = 36; pixels[p + 2] = 38;
+            } else {
+              pixels[p] = 44; pixels[p + 1] = 57; pixels[p + 2] = 74;
+            }
             pixels[p + 3] = 255;
           }
         } else {
-          // Off-road alpine snow / creek
           const wx = this.gridToWorld(gx);
           const wz = this.gridToWorld(gz);
-          if (isCreekAt(wx, wz)) {
-            pixels[p] = 56;
-            pixels[p + 1] = 128;
-            pixels[p + 2] = 184;
+          if (isCreekAt(wx, wz, this.mapId)) {
+            if (this.mapId === 'desert') {
+              pixels[p] = 160; pixels[p + 1] = 92; pixels[p + 2] = 62;
+            } else if (this.mapId === 'mud') {
+              pixels[p] = 92; pixels[p + 1] = 64; pixels[p + 2] = 42;
+            } else if (this.mapId === 'flood') {
+              pixels[p] = 30; pixels[p + 1] = 136; pixels[p + 2] = 200;
+            } else if (this.mapId === 'quarry') {
+              pixels[p] = 52; pixels[p + 1] = 74; pixels[p + 2] = 96;
+            } else if (this.mapId === 'volcano') {
+              pixels[p] = 235; pixels[p + 1] = 92; pixels[p + 2] = 28;
+            } else {
+              pixels[p] = 56; pixels[p + 1] = 128; pixels[p + 2] = 184;
+            }
           } else {
-            pixels[p] = 22;
-            pixels[p + 1] = 34;
-            pixels[p + 2] = 50;
+            if (this.mapId === 'desert') {
+              pixels[p] = 66; pixels[p + 1] = 40; pixels[p + 2] = 28;
+            } else if (this.mapId === 'mud') {
+              pixels[p] = 54; pixels[p + 1] = 38; pixels[p + 2] = 26;
+            } else if (this.mapId === 'flood') {
+              pixels[p] = 28; pixels[p + 1] = 52; pixels[p + 2] = 64;
+            } else if (this.mapId === 'volcano') {
+              pixels[p] = 30; pixels[p + 1] = 22; pixels[p + 2] = 24;
+            } else {
+              pixels[p] = 22; pixels[p + 1] = 34; pixels[p + 2] = 50;
+            }
           }
           pixels[p + 3] = 220;
         }

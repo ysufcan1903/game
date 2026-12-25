@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Zap, Sparkles } from 'lucide-react';
+import { LanguageCode, getStrings } from '../game/i18n';
 
 export interface TouchInputPayload {
   throttle?: number;
@@ -12,6 +13,7 @@ interface TouchControlsProps {
   onTouchChange: (input: TouchInputPayload) => void;
   boostCharge: number;
   overdriveActive?: boolean;
+  language: LanguageCode;
 }
 
 type BtnKey = 'left' | 'right' | 'gas' | 'rev' | 'drift' | 'boost';
@@ -20,7 +22,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onTouchChange,
   boostCharge,
   overdriveActive = false,
+  language,
 }) => {
+  const s = getStrings(language);
   const activeMap = useRef<Map<BtnKey, Set<number>>>(new Map([
     ['left', new Set()],
     ['right', new Set()],
@@ -150,7 +154,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             }`}
           >
             <Zap className="w-5 h-5" />
-            <span>Boost</span>
+            <span>{s.boostBtn}</span>
           </button>
 
           <button
@@ -164,7 +168,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             }`}
           >
             <ChevronDown className="w-6 h-6" />
-            <span>Rev</span>
+            <span>{s.revBtn}</span>
           </button>
         </div>
 
@@ -180,7 +184,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             }`}
           >
             <Sparkles className="w-4 h-4" />
-            <span>Drift</span>
+            <span>{s.driftBtn}</span>
           </button>
 
           <button
@@ -194,7 +198,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             }`}
           >
             <ChevronUp className="w-7 h-7" />
-            <span>Gas</span>
+            <span>{s.gasBtn}</span>
           </button>
         </div>
       </div>
