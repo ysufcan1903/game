@@ -18,12 +18,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       {/* Calm left-side atmospheric scrim so 3D village remains alive on the right */}
       <div className="absolute inset-0 bg-gradient-to-r from-[#0e1726]/90 via-[#0e1726]/55 to-transparent" />
 
-      <div className="relative z-10 max-w-xl px-8 sm:px-14 py-10 flex flex-col items-start gap-6 pointer-events-auto">
+      <div className="relative z-10 max-w-xl px-6 sm:px-14 py-8 flex flex-col items-start gap-5 sm:gap-6 pointer-events-auto">
         {/* Bespoke inline SVG Title Lockup */}
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3.5 sm:gap-4">
           <svg
-            width="58"
-            height="58"
+            width="54"
+            height="54"
             viewBox="0 0 64 64"
             fill="none"
             xmlns="http://www.w3.org/2000/svg"
@@ -42,13 +42,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <p className="text-xs font-medium tracking-wider text-amber-300/90">
               Frostcrest Mountain Village
             </p>
-            <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-white leading-none mt-1">
+            <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-none mt-1">
               Frostcrest Plow
             </h1>
           </div>
         </div>
 
-        <p className="text-base sm:text-lg text-slate-200/90 leading-relaxed max-w-md">
+        <p className="text-sm sm:text-lg text-slate-200/90 leading-relaxed max-w-md">
           Carve fresh morning powder across alpine streets, chain sideways drift combos around the town square, and upgrade your rig at the garage.
         </p>
 
@@ -56,7 +56,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           <button
             type="button"
             onClick={onStart}
-            className="px-7 py-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 active:translate-y-0.5 text-slate-950 font-display font-bold text-base tracking-tight transition-transform duration-150 cursor-pointer whitespace-nowrap"
+            className="px-7 py-3.5 min-h-[48px] rounded-xl bg-amber-500 hover:bg-amber-400 active:translate-y-0.5 text-slate-950 font-display font-bold text-base tracking-tight transition-transform duration-150 cursor-pointer whitespace-nowrap"
           >
             {highestShift > 1 ? `Start Shift ${highestShift}` : 'Start Morning Shift'}
           </button>
@@ -65,7 +65,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <button
               type="button"
               onClick={onOpenShop}
-              className="px-5 py-3.5 rounded-xl bg-[#1a2638] hover:bg-[#233249] border border-white/15 text-slate-100 font-semibold text-sm transition-colors duration-150 cursor-pointer whitespace-nowrap"
+              className="px-5 py-3.5 min-h-[48px] rounded-xl bg-[#1a2638] hover:bg-[#233249] border border-white/15 text-slate-100 font-semibold text-sm transition-colors duration-150 cursor-pointer whitespace-nowrap"
             >
               Garage Shop · ${coins.toLocaleString()}
             </button>
@@ -73,8 +73,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </div>
 
         {/* Single flat control-hint line */}
-        <p className="text-xs sm:text-sm text-slate-300/80 font-mono-num pt-2">
+        <p className="text-xs sm:text-sm text-slate-300/80 font-mono-num pt-1 hidden sm:block">
           WASD / Arrows Drive · Space Drift · Shift Boost · B Shop · Esc Pause
+        </p>
+        <p className="text-xs text-slate-300/80 pt-1 sm:hidden">
+          On-screen steering &amp; drift pedals · Tap Shop anytime
         </p>
       </div>
     </div>

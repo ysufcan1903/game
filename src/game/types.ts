@@ -2,12 +2,19 @@ export type GameScreen = 'title' | 'playing' | 'paused' | 'shop' | 'shiftComplet
 
 export type UpgradeKey = 'bladeWidth' | 'enginePower' | 'driftTires' | 'saltSpreader' | 'turboBoost';
 
-export interface UpgradeLevels {
-  bladeWidth: number;
-  enginePower: number;
-  driftTires: number;
-  saltSpreader: number;
-  turboBoost: number;
+export type VehicleId = 'alpine-rig' | 'rally-coupe' | 'summit-unimog' | 'glacier-titan';
+
+export interface VehicleDefinition {
+  id: VehicleId;
+  name: string;
+  tagline: string;
+  cost: number;
+  speedMult: number;
+  bladeBonusMeters: number;
+  driftComboMult: number;
+  coinMult: number;
+  snowDragMult: number;
+  statsSummary: string;
 }
 
 export interface UpgradeDefinition {
@@ -78,8 +85,69 @@ export interface PersistentSave {
   upgrades: UpgradeLevels;
   selectedPaint: string;
   unlockedPaints: string[];
+  selectedVehicle: VehicleId;
+  unlockedVehicles: VehicleId[];
   muted: boolean;
 }
+
+export interface UpgradeLevels {
+  bladeWidth: number;
+  enginePower: number;
+  driftTires: number;
+  saltSpreader: number;
+  turboBoost: number;
+}
+
+export const VEHICLES: VehicleDefinition[] = [
+  {
+    id: 'alpine-rig',
+    name: 'Frostcrest 4x4',
+    tagline: 'Reliable mountain pickup with balanced torque and crisp handling.',
+    cost: 0,
+    speedMult: 1.0,
+    bladeBonusMeters: 0,
+    driftComboMult: 1.0,
+    coinMult: 1.0,
+    snowDragMult: 1.0,
+    statsSummary: 'Balanced · 4x4',
+  },
+  {
+    id: 'rally-coupe',
+    name: 'Timberline Drift Coupe',
+    tagline: 'Wide-fender AWD rally coupe built for long sideways snow slides.',
+    cost: 260,
+    speedMult: 1.18,
+    bladeBonusMeters: 0.15,
+    driftComboMult: 1.3,
+    coinMult: 1.08,
+    snowDragMult: 0.85,
+    statsSummary: '+18% Speed · +30% Drift Combo',
+  },
+  {
+    id: 'summit-unimog',
+    name: 'Summit Unimog',
+    tagline: 'High-clearance cab-over crawler that powers straight through deep drifts.',
+    cost: 480,
+    speedMult: 1.08,
+    bladeBonusMeters: 0.55,
+    driftComboMult: 1.12,
+    coinMult: 1.18,
+    snowDragMult: 0.35,
+    statsSummary: '+0.55m Blade · +18% Coins',
+  },
+  {
+    id: 'glacier-titan',
+    name: 'Glacier Titan 6x6',
+    tagline: 'Six-wheel alpine flagship with twin beacons and oversized dozer blade.',
+    cost: 780,
+    speedMult: 1.24,
+    bladeBonusMeters: 0.85,
+    driftComboMult: 1.22,
+    coinMult: 1.28,
+    snowDragMult: 0.25,
+    statsSummary: '+24% Speed · +0.85m Blade · +28% Coins',
+  },
+];
 
 export const UPGRADE_DEFINITIONS: UpgradeDefinition[] = [
   {
@@ -244,6 +312,8 @@ export function createDefaultSave(): PersistentSave {
     },
     selectedPaint: 'alpine-red',
     unlockedPaints: ['alpine-red'],
+    selectedVehicle: 'alpine-rig',
+    unlockedVehicles: ['alpine-rig'],
     muted: false,
   };
 }
@@ -269,6 +339,10 @@ export function loadSave(): PersistentSave {
       unlockedPaints: Array.isArray(parsed.unlockedPaints) && parsed.unlockedPaints.length > 0
         ? parsed.unlockedPaints
         : def.unlockedPaints,
+      selectedVehicle: parsed.selectedVehicle ?? def.selectedVehicle,
+      unlockedVehicles: Array.isArray(parsed.unlockedVehicles) && parsed.unlockedVehicles.length > 0
+        ? parsed.unlockedVehicles
+        : def.unlockedVehicles,
       muted: Boolean(parsed.muted),
     };
   } catch {

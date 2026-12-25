@@ -34,6 +34,9 @@ import {
   TRUCK_PAINTS,
   UPGRADE_DEFINITIONS,
   UpgradeKey,
+  VEHICLES,
+  VehicleDefinition,
+  VehicleId,
   getShiftConfig,
   getUpgradeCost,
   loadSave,
@@ -112,6 +115,7 @@ export class SnowPlowEngine {
 
   private snowField!: SnowField;
   private truck!: TruckRig;
+  private contactShadowTex!: THREE.CanvasTexture;
   private audio = new ProceduralAudio();
 
   private colliders: ObstacleCollider[] = [];
@@ -169,6 +173,7 @@ export class SnowPlowEngine {
 
   // Input state
   private keysHeld = new Set<string>();
+  private touchInput = { throttle: 0, steer: 0, handbrake: false, boost: false };
   private frameId = 0;
   private lastTime = performance.now();
   private lastHudPush = 0;
@@ -331,11 +336,8 @@ export class SnowPlowEngine {
     this.scene.add(this.driftGroup);
 
     // Hero Snowplow Truck
-    const paint = TRUCK_PAINTS.find((p) => p.id === this.save.selectedPaint) ?? TRUCK_PAINTS[0];
-    const contactTex = createContactShadowTexture();
-    this.truck = createSnowplowTruck(paint.hex, paint.accentHex, contactTex);
-    this.truck.setBladeLevel(this.save.upgrades.bladeWidth);
-    this.scene.add(this.truck.root);
+    this.contactShadowTex = createContactShadowTexture();
+    this.rebuildTruckRig();
 
     // Pooled InstancedMesh Particle Systems
     this.initParticlePools();
@@ -521,6 +523,10 @@ export class SnowPlowEngine {
     this.screen = next;
     if (next !== 'playing') {
       this.keysHeld.clear();
+      this.touchInput.throttle = 0;
+      this.touchInput.steer = 0;
+      this.touchInput.handbrake = false;
+      this.touchInput.boost = false;
       this.audio.updateContinuous(false, 0, 0, 0, false);
     }
     this.pushHudSnapshot(true);
@@ -570,6 +576,61 @@ export class SnowPlowEngine {
     return true;
   }
 
+  private rebuildTruckRig(): void {
+    if (this.truck) {
+      this.scene.remove(this.truck.root);
+      this.truck.root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry?.dispose();
+          const mat = m.material;
+          if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
+          else mat?.dispose();
+        }
+      });
+    }
+    const paint = TRUCK_PAINTS.find((p) => p.id === this.save.selectedPaint) ?? TRUCK_PAINTS[0];
+    this.truck = createSnowplowTruck(
+      this.save.selectedVehicle,
+      paint.hex,
+      paint.accentHex,
+      this.contactShadowTex,
+    );
+    this.truck.setBladeLevel(this.save.upgrades.bladeWidth);
+    this.truck.root.position.set(this.posX, 0, this.posZ);
+    this.truck.root.rotation.y = this.heading;
+    const nightFactor =
+      this.shiftConfig.shiftNumber % 4 === 3 || this.shiftConfig.shiftNumber % 4 === 0 ? 1.55 : 0.7;
+    this.truck.headlightLeft.intensity = 3.2 * nightFactor;
+    this.truck.headlightRight.intensity = 3.2 * nightFactor;
+    this.scene.add(this.truck.root);
+  }
+
+  private getActiveVehicleDef(): VehicleDefinition {
+    return VEHICLES.find((v) => v.id === this.save.selectedVehicle) ?? VEHICLES[0];
+  }
+
+  public selectOrBuyVehicle(vehicleId: VehicleId): boolean {
+    this.audio.ensureStarted();
+    const vehicle = VEHICLES.find((v) => v.id === vehicleId);
+    if (!vehicle) return false;
+
+    if (!this.save.unlockedVehicles.includes(vehicleId)) {
+      if (this.save.coins < vehicle.cost) return false;
+      this.save.coins -= vehicle.cost;
+      this.save.unlockedVehicles.push(vehicleId);
+      this.audio.playUpgradePurchase();
+    } else {
+      this.audio.playComboTick(5);
+    }
+
+    this.save.selectedVehicle = vehicleId;
+    this.rebuildTruckRig();
+    persistSave(this.save);
+    this.pushHudSnapshot(true);
+    return true;
+  }
+
   public selectOrBuyPaint(paintId: string): boolean {
     this.audio.ensureStarted();
     const paint = TRUCK_PAINTS.find((p) => p.id === paintId);
@@ -606,11 +667,11 @@ export class SnowPlowEngine {
       },
       selectedPaint: 'alpine-red',
       unlockedPaints: ['alpine-red'],
+      selectedVehicle: 'alpine-rig',
+      unlockedVehicles: ['alpine-rig'],
       muted,
     };
-    const paint = TRUCK_PAINTS[0];
-    this.truck.setPaint(paint.hex, paint.accentHex);
-    this.truck.setBladeLevel(1);
+    this.rebuildTruckRig();
     persistSave(this.save);
     this.startNewShift(1);
   }
@@ -620,6 +681,7 @@ export class SnowPlowEngine {
       ...this.save,
       upgrades: { ...this.save.upgrades },
       unlockedPaints: [...this.save.unlockedPaints],
+      unlockedVehicles: [...this.save.unlockedVehicles],
     };
   }
 
@@ -674,12 +736,28 @@ export class SnowPlowEngine {
     this.keysHeld.add(code);
   }
 
+  public setTouchInput(
+    partial: Partial<{ throttle: number; steer: number; handbrake: boolean; boost: boolean }>,
+  ): void {
+    this.audio.ensureStarted();
+    Object.assign(this.touchInput, partial);
+  }
+
+  public honkHorn(): void {
+    this.audio.ensureStarted();
+    this.audio.playHorn();
+  }
+
   private handleKeyUp(e: KeyboardEvent): void {
     this.keysHeld.delete(e.code);
   }
 
   private handleBlur(): void {
     this.keysHeld.clear();
+    this.touchInput.throttle = 0;
+    this.touchInput.steer = 0;
+    this.touchInput.handbrake = false;
+    this.touchInput.boost = false;
     this.audio.updateContinuous(false, 0, 0, 0, false);
   }
 
@@ -692,7 +770,9 @@ export class SnowPlowEngine {
   }
 
   private updateCameraProjection(aspect: number): void {
-    const halfH = this.camFrustumHeight * 0.5;
+    const minAspect = 1.05;
+    const scaleUp = aspect < minAspect ? minAspect / Math.max(0.42, aspect) : 1;
+    const halfH = this.camFrustumHeight * 0.5 * scaleUp;
     this.camera.left = -halfH * aspect;
     this.camera.right = halfH * aspect;
     this.camera.top = halfH;
@@ -794,26 +874,30 @@ export class SnowPlowEngine {
       return;
     }
 
-    // Inputs
-    const throttle =
+    // Inputs (keyboard + multi-touch combined)
+    const keyThrottle =
       (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp') ? 1 : 0) -
       (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown') ? 1 : 0);
-    const steerInput =
+    const keySteer =
       (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft') ? 1 : 0) -
       (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight') ? 1 : 0);
-    const handbrake = this.keysHeld.has('Space');
-    const wantBoost = this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight');
+    const throttle = Math.max(-1, Math.min(1, keyThrottle + this.touchInput.throttle));
+    const steerInput = Math.max(-1, Math.min(1, keySteer + this.touchInput.steer));
+    const handbrake = this.keysHeld.has('Space') || this.touchInput.handbrake;
+    const wantBoost =
+      this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight') || this.touchInput.boost;
 
-    // Upgrade stats
+    // Upgrade & Vehicle stats
+    const vehicle = this.getActiveVehicleDef();
     const engineLvl = this.save.upgrades.enginePower;
     const tireLvl = this.save.upgrades.driftTires;
     const bladeLvl = this.save.upgrades.bladeWidth;
     const saltLvl = this.save.upgrades.saltSpreader;
     const turboLvl = this.save.upgrades.turboBoost;
 
-    const maxSpeed = 16.5 + (engineLvl - 1) * 2.4;
-    const accelRate = 24 + (engineLvl - 1) * 4.5;
-    const bladeHalfWidth = 1.42 + (bladeLvl - 1) * 0.28;
+    const maxSpeed = (16.5 + (engineLvl - 1) * 2.4) * vehicle.speedMult;
+    const accelRate = (24 + (engineLvl - 1) * 4.5) * vehicle.speedMult;
+    const bladeHalfWidth = 1.42 + (bladeLvl - 1) * 0.28 + vehicle.bladeBonusMeters * 0.5;
 
     // Turbo boost handling
     if (wantBoost && this.boostCharge > 2 && throttle >= 0) {
@@ -837,11 +921,11 @@ export class SnowPlowEngine {
     let forwardSpeed = this.vx * fx + this.vz * fz;
     let lateralSpeed = this.vx * rx + this.vz * rz;
 
-    // Snow resistance slows the truck slightly unless engine is upgraded
+    // Snow resistance slows the truck slightly unless engine or crawler is upgraded
     const noseX = this.posX + fx * 2.45;
     const noseZ = this.posZ + fz * 2.45;
     const snowAhead = this.snowField.getSnowAtWorld(noseX, noseZ);
-    const snowDrag = snowAhead * Math.max(0.06, 0.24 - (engineLvl - 1) * 0.035);
+    const snowDrag = snowAhead * Math.max(0.04, (0.24 - (engineLvl - 1) * 0.035) * vehicle.snowDragMult);
 
     // Apply throttle & braking
     if (throttle > 0) {
@@ -1022,8 +1106,8 @@ export class SnowPlowEngine {
     }
 
     // Combo & Coin calculation from plowed snow
-    const saltBonusMult = 1 + (saltLvl - 1) * 0.22;
-    const tireComboBonus = 1 + (tireLvl - 1) * 0.25;
+    const saltBonusMult = (1 + (saltLvl - 1) * 0.22) * vehicle.coinMult;
+    const tireComboBonus = (1 + (tireLvl - 1) * 0.25) * vehicle.driftComboMult;
 
     if (clearRes.cellsCleared > 0 || this.isDrifting) {
       if (clearRes.cellsCleared > 0) {
@@ -1150,6 +1234,10 @@ export class SnowPlowEngine {
   private finishShift(passed: boolean, perfection: boolean): void {
     this.shiftEndHandled = true;
     this.keysHeld.clear();
+    this.touchInput.throttle = 0;
+    this.touchInput.steer = 0;
+    this.touchInput.handbrake = false;
+    this.touchInput.boost = false;
     this.audio.updateContinuous(false, 0, 0, 0, false);
 
     if (passed) {

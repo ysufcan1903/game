@@ -13,6 +13,7 @@ import {
   LampSpec,
   TreePlacement,
 } from './townMap';
+import { VehicleId } from './types';
 
 export interface TruckRig {
   root: THREE.Group;
@@ -312,6 +313,7 @@ export function createOuterValleyBackdrop(maxAnisotropy: number): THREE.Group {
 }
 
 export function createSnowplowTruck(
+  vehicleId: VehicleId,
   initialPaintHex: string,
   initialAccentHex: string,
   contactShadowTex: THREE.CanvasTexture,
@@ -360,9 +362,13 @@ export function createSnowplowTruck(
     roughness: 0.2,
   });
 
+  const isCoupe = vehicleId === 'rally-coupe';
+  const isUnimog = vehicleId === 'summit-unimog';
+  const isTitan = vehicleId === 'glacier-titan';
+
   // 1. Soft radial contact shadow
   const shadowPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.8, 5.4),
+    new THREE.PlaneGeometry(isTitan ? 4.3 : 3.8, isTitan ? 6.4 : 5.4),
     new THREE.MeshBasicMaterial({
       map: contactShadowTex,
       transparent: true,
@@ -374,161 +380,338 @@ export function createSnowplowTruck(
   shadowPlane.position.set(0, 0.03, 0.2);
   root.add(shadowPlane);
 
-  // 2. Heavy chassis frame & bumpers
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.34, 3.8), steelMat);
-  frame.position.set(0, 0.52, -0.05);
+  // 2. Heavy chassis frame
+  const frameLen = isTitan ? 4.6 : isCoupe ? 3.7 : 3.8;
+  const frameY = isUnimog ? 0.72 : isCoupe ? 0.42 : isTitan ? 0.62 : 0.52;
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(isTitan ? 1.72 : 1.56, 0.32, frameLen), steelMat);
+  frame.position.set(0, frameY, isTitan ? -0.18 : -0.05);
   frame.castShadow = true;
   chassisGroup.add(frame);
 
-  // 3. Beveled extruded truck cab & hood
-  const cabShape = new THREE.Shape();
-  cabShape.moveTo(-0.75, 0);
-  cabShape.lineTo(1.5, 0);
-  cabShape.lineTo(1.5, 0.65);
-  cabShape.lineTo(0.82, 0.72);
-  cabShape.lineTo(0.55, 1.38);
-  cabShape.lineTo(-0.68, 1.38);
-  cabShape.lineTo(-0.75, 0.75);
-  cabShape.closePath();
+  // 3. Vehicle-specific body & cab silhouette
+  let beaconY = 2.13;
+  let beaconZ = 0.36;
+  let bladeZ = 2.48;
+  let baseBladeScale = 1.0;
 
-  const cabGeo = new THREE.ExtrudeGeometry(cabShape, {
-    depth: 1.56,
-    bevelEnabled: true,
-    bevelThickness: 0.08,
-    bevelSize: 0.07,
-    bevelSegments: 3,
-  });
-  // Rotate so X-length maps to +Z forward and depth centers on X
-  cabGeo.rotateY(-Math.PI / 2);
-  cabGeo.translate(0.78, 0.66, 0.42);
-  const cabMesh = new THREE.Mesh(cabGeo, cabMaterial);
-  cabMesh.castShadow = true;
-  cabMesh.receiveShadow = true;
-  chassisGroup.add(cabMesh);
+  if (isCoupe) {
+    // Sleek AWD Rally Fastback Coupe
+    const coupeShape = new THREE.Shape();
+    coupeShape.moveTo(-1.82, 0);
+    coupeShape.lineTo(1.75, 0);
+    coupeShape.lineTo(1.72, 0.46);
+    coupeShape.lineTo(0.75, 0.64);
+    coupeShape.lineTo(0.28, 1.12);
+    coupeShape.lineTo(-0.78, 1.12);
+    coupeShape.lineTo(-1.45, 0.66);
+    coupeShape.lineTo(-1.82, 0.62);
+    coupeShape.closePath();
 
-  // 4. Windshield & side windows
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.52, 0.14), glassMat);
-  windshield.position.set(0, 1.7, 1.12);
-  windshield.rotation.x = -0.34;
-  chassisGroup.add(windshield);
+    const coupeGeo = new THREE.ExtrudeGeometry(coupeShape, {
+      depth: 1.58,
+      bevelEnabled: true,
+      bevelThickness: 0.07,
+      bevelSize: 0.07,
+      bevelSegments: 3,
+    });
+    coupeGeo.rotateY(-Math.PI / 2);
+    coupeGeo.translate(0.79, 0.48, 0.0);
+    const bodyMesh = new THREE.Mesh(coupeGeo, cabMaterial);
+    bodyMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    chassisGroup.add(bodyMesh);
 
-  const sideWindows = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.44, 0.92), glassMat);
-  sideWindows.position.set(0, 1.69, 0.38);
-  chassisGroup.add(sideWindows);
+    // Hood intake scoop
+    const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.48), steelMat);
+    scoop.position.set(0, 1.16, 1.12);
+    chassisGroup.add(scoop);
+
+    // Windshield & side glass
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.44, 0.14), glassMat);
+    ws.position.set(0, 1.38, 0.52);
+    ws.rotation.x = -0.68;
+    chassisGroup.add(ws);
+
+    const sideWin = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.34, 0.92), glassMat);
+    sideWin.position.set(0, 1.36, -0.22);
+    chassisGroup.add(sideWin);
+
+    // Rear rally wing spoiler
+    const wingBlade = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.1, 0.36), accentMat);
+    wingBlade.position.set(0, 1.58, -1.62);
+    wingBlade.rotation.x = 0.14;
+    wingBlade.castShadow = true;
+    chassisGroup.add(wingBlade);
+
+    for (const sx of [-0.56, 0.56]) {
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.45, 0.2), steelMat);
+      strut.position.set(sx, 1.34, -1.6);
+      chassisGroup.add(strut);
+    }
+
+    // Rally roof spotlight pod
+    const pod = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.14, 0.26), steelMat);
+    pod.position.set(0, 1.66, 0.22);
+    chassisGroup.add(pod);
+    for (const lx of [-0.36, -0.12, 0.12, 0.36]) {
+      const spot = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.12, 10), headlightMat);
+      spot.rotation.x = Math.PI / 2;
+      spot.position.set(lx, 1.66, 0.36);
+      chassisGroup.add(spot);
+    }
+
+    // Compact rear brine tank
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 1.05, 12), accentMat);
+    tank.rotation.z = Math.PI / 2;
+    tank.position.set(0, 0.85, -1.55);
+    chassisGroup.add(tank);
+
+    beaconY = 1.76;
+    beaconZ = -0.15;
+    bladeZ = 2.28;
+    baseBladeScale = 1.02;
+  } else if (isUnimog) {
+    // Tall Cab-Over Summit Unimog Crawler
+    const mogShape = new THREE.Shape();
+    mogShape.moveTo(-0.4, 0);
+    mogShape.lineTo(1.58, 0);
+    mogShape.lineTo(1.58, 0.72);
+    mogShape.lineTo(1.22, 1.56);
+    mogShape.lineTo(-0.35, 1.56);
+    mogShape.closePath();
+
+    const mogGeo = new THREE.ExtrudeGeometry(mogShape, {
+      depth: 1.68,
+      bevelEnabled: true,
+      bevelThickness: 0.07,
+      bevelSize: 0.06,
+      bevelSegments: 2,
+    });
+    mogGeo.rotateY(-Math.PI / 2);
+    mogGeo.translate(0.84, 0.84, 0.38);
+    const cabMesh = new THREE.Mesh(mogGeo, cabMaterial);
+    cabMesh.castShadow = true;
+    cabMesh.receiveShadow = true;
+    chassisGroup.add(cabMesh);
+
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.62, 0.14), glassMat);
+    ws.position.set(0, 1.98, 1.76);
+    ws.rotation.x = -0.25;
+    chassisGroup.add(ws);
+
+    const sideWin = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.52, 0.96), glassMat);
+    sideWin.position.set(0, 1.96, 0.72);
+    chassisGroup.add(sideWin);
+
+    // Tall vertical off-road snorkel
+    const snorkel = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.65, 10), steelMat);
+    snorkel.position.set(-0.92, 1.95, 0.45);
+    chassisGroup.add(snorkel);
+
+    // Expedition roof rack + spare tire
+    const rack = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.12, 1.38), steelMat);
+    rack.position.set(0, 2.52, 0.68);
+    chassisGroup.add(rack);
+
+    // Flatbed cylindrical heated brine tank
+    const bed = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.24, 1.95), steelMat);
+    bed.position.set(0, 0.96, -1.08);
+    chassisGroup.add(bed);
+
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 1.56, 16), accentMat);
+    drum.rotation.x = Math.PI / 2;
+    drum.position.set(0, 1.54, -1.08);
+    drum.castShadow = true;
+    chassisGroup.add(drum);
+
+    beaconY = 2.66;
+    beaconZ = 1.05;
+    bladeZ = 2.62;
+    baseBladeScale = 1.14;
+  } else {
+    // Classic Frostcrest 4x4 OR Heavy Glacier Titan 6x6
+    const cabShape = new THREE.Shape();
+    cabShape.moveTo(-0.75, 0);
+    cabShape.lineTo(isTitan ? 1.72 : 1.5, 0);
+    cabShape.lineTo(isTitan ? 1.72 : 1.5, 0.68);
+    cabShape.lineTo(0.88, 0.76);
+    cabShape.lineTo(0.55, isTitan ? 1.52 : 1.38);
+    cabShape.lineTo(-0.68, isTitan ? 1.52 : 1.38);
+    cabShape.lineTo(-0.75, 0.75);
+    cabShape.closePath();
+
+    const cabGeo = new THREE.ExtrudeGeometry(cabShape, {
+      depth: isTitan ? 1.74 : 1.56,
+      bevelEnabled: true,
+      bevelThickness: 0.08,
+      bevelSize: 0.07,
+      bevelSegments: 3,
+    });
+    cabGeo.rotateY(-Math.PI / 2);
+    cabGeo.translate(isTitan ? 0.87 : 0.78, isTitan ? 0.74 : 0.66, 0.48);
+    const cabMesh = new THREE.Mesh(cabGeo, cabMaterial);
+    cabMesh.castShadow = true;
+    cabMesh.receiveShadow = true;
+    chassisGroup.add(cabMesh);
+
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(isTitan ? 1.56 : 1.42, 0.54, 0.14), glassMat);
+    windshield.position.set(0, isTitan ? 1.88 : 1.7, 1.18);
+    windshield.rotation.x = -0.34;
+    chassisGroup.add(windshield);
+
+    const sideWindows = new THREE.Mesh(new THREE.BoxGeometry(isTitan ? 1.84 : 1.68, 0.46, 0.92), glassMat);
+    sideWindows.position.set(0, isTitan ? 1.86 : 1.69, 0.44);
+    chassisGroup.add(sideWindows);
+
+    // Twin chrome vertical exhaust stacks
+    const pipeGeo = new THREE.CylinderGeometry(0.07, 0.08, isTitan ? 1.75 : 1.42, 10);
+    const pipeL = new THREE.Mesh(pipeGeo, chromeMat);
+    pipeL.position.set(isTitan ? -0.88 : -0.74, isTitan ? 1.75 : 1.55, -0.3);
+    const pipeR = new THREE.Mesh(pipeGeo, chromeMat);
+    pipeR.position.set(isTitan ? 0.88 : 0.74, isTitan ? 1.75 : 1.55, -0.3);
+    chassisGroup.add(pipeL, pipeR);
+
+    if (isTitan) {
+      // Side armored fuel tanks
+      const tankGeo = new THREE.CylinderGeometry(0.22, 0.22, 1.35, 12);
+      tankGeo.rotateX(Math.PI / 2);
+      const tL = new THREE.Mesh(tankGeo, chromeMat);
+      tL.position.set(-0.92, 0.58, 0.35);
+      const tR = new THREE.Mesh(tankGeo, chromeMat);
+      tR.position.set(0.92, 0.58, 0.35);
+      chassisGroup.add(tL, tR);
+    }
+
+    beaconY = isTitan ? 2.34 : 2.13;
+    beaconZ = 0.4;
+    bladeZ = isTitan ? 2.86 : 2.48;
+    baseBladeScale = isTitan ? 1.24 : 1.0;
+  }
 
   // Grille & Headlights
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.42, 0.1), chromeMat);
-  grille.position.set(0, 1.0, 1.97);
+  const grilleZ = isTitan ? 2.24 : isUnimog ? 2.02 : isCoupe ? 1.76 : 1.98;
+  const grilleY = isUnimog ? 1.24 : isCoupe ? 0.82 : 1.02;
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.38, 0.1), chromeMat);
+  grille.position.set(0, grilleY, grilleZ);
   chassisGroup.add(grille);
 
   const hlGeo = new THREE.CylinderGeometry(0.13, 0.13, 0.1, 14);
   hlGeo.rotateX(Math.PI / 2);
   const hlLeft = new THREE.Mesh(hlGeo, headlightMat);
-  hlLeft.position.set(-0.6, 1.02, 1.96);
+  hlLeft.position.set(-0.6, grilleY, grilleZ);
   const hlRight = new THREE.Mesh(hlGeo, headlightMat);
-  hlRight.position.set(0.6, 1.02, 1.96);
+  hlRight.position.set(0.6, grilleY, grilleZ);
   chassisGroup.add(hlLeft, hlRight);
 
-  // Warm SpotLights for headlights (subtle glow in dusk/night shifts)
   const headlightLeft = new THREE.SpotLight(0xffe7a8, 3.2, 18, Math.PI / 5, 0.65, 1.5);
-  headlightLeft.position.set(-0.55, 1.05, 2.0);
+  headlightLeft.position.set(-0.55, grilleY + 0.05, grilleZ + 0.05);
   headlightLeft.target.position.set(-0.7, 0.1, 10.0);
   chassisGroup.add(headlightLeft, headlightLeft.target);
 
   const headlightRight = new THREE.SpotLight(0xffe7a8, 3.2, 18, Math.PI / 5, 0.65, 1.5);
-  headlightRight.position.set(0.55, 1.05, 2.0);
+  headlightRight.position.set(0.55, grilleY + 0.05, grilleZ + 0.05);
   headlightRight.target.position.set(0.7, 0.1, 10.0);
   chassisGroup.add(headlightRight, headlightRight.target);
 
-  // 5. Rear Salt Spreader Hopper + Spinner
-  const hopper = new THREE.Mesh(new THREE.CylinderGeometry(0.86, 0.54, 0.95, 4), accentMat);
-  hopper.rotation.y = Math.PI / 4;
-  hopper.scale.set(1.22, 1.0, 1.48);
-  hopper.position.set(0, 1.16, -1.18);
-  hopper.castShadow = true;
-  chassisGroup.add(hopper);
+  // Rear Salt Spreader Hopper + Spinner (on standard & 6x6 Titan)
+  if (!isCoupe && !isUnimog) {
+    const hopper = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.54, 0.95, 4), accentMat);
+    hopper.rotation.y = Math.PI / 4;
+    hopper.scale.set(isTitan ? 1.38 : 1.22, 1.0, isTitan ? 1.85 : 1.48);
+    hopper.position.set(0, isTitan ? 1.24 : 1.16, isTitan ? -1.45 : -1.18);
+    hopper.castShadow = true;
+    chassisGroup.add(hopper);
 
-  const hopperRim = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.14, 1.76), steelMat);
-  hopperRim.position.set(0, 1.63, -1.18);
-  chassisGroup.add(hopperRim);
+    const hopperRim = new THREE.Mesh(new THREE.BoxGeometry(isTitan ? 1.66 : 1.48, 0.14, isTitan ? 2.15 : 1.76), steelMat);
+    hopperRim.position.set(0, isTitan ? 1.72 : 1.63, isTitan ? -1.45 : -1.18);
+    chassisGroup.add(hopperRim);
+  }
 
   const saltSpinner = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.08, 12), chromeMat);
-  saltSpinner.position.set(0, 0.5, -2.02);
+  saltSpinner.position.set(0, 0.48, isTitan ? -2.48 : -2.02);
   chassisGroup.add(saltSpinner);
 
-  // 6. Twin Vertical Chrome Exhaust Stacks
-  const pipeGeo = new THREE.CylinderGeometry(0.065, 0.075, 1.42, 10);
-  const pipeL = new THREE.Mesh(pipeGeo, chromeMat);
-  pipeL.position.set(-0.74, 1.55, -0.32);
-  const pipeR = new THREE.Mesh(pipeGeo, chromeMat);
-  pipeR.position.set(0.74, 1.55, -0.32);
-  chassisGroup.add(pipeL, pipeR);
-
-  // 7. Roof Amber Beacon Lightbar
-  const beaconBase = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.1, 0.28), steelMat);
-  beaconBase.position.set(0, 2.13, 0.36);
+  // Roof Amber Beacon Lightbar
+  const beaconBase = new THREE.Mesh(new THREE.BoxGeometry(isTitan ? 1.25 : 0.95, 0.1, 0.28), steelMat);
+  beaconBase.position.set(0, beaconY, beaconZ);
   chassisGroup.add(beaconBase);
 
   const beaconPivot = new THREE.Group();
-  beaconPivot.position.set(0, 2.24, 0.36);
+  beaconPivot.position.set(0, beaconY + 0.11, beaconZ);
   chassisGroup.add(beaconPivot);
 
-  const beaconGlow = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.14, 0.16, 0.18, 12),
-    new THREE.MeshStandardMaterial({
-      color: 0xffb020,
-      emissive: 0xff9500,
-      emissiveIntensity: 2.8,
-      roughness: 0.15,
-    }),
-  );
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xffb020,
+    emissive: 0xff9500,
+    emissiveIntensity: 2.8,
+    roughness: 0.15,
+  });
+  const beaconGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.18, 12), beaconMat);
+  if (isTitan) {
+    beaconGlow.position.x = -0.4;
+    const secondBeacon = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.18, 12), beaconMat);
+    secondBeacon.position.x = 0.4;
+    beaconPivot.add(secondBeacon);
+  }
   beaconPivot.add(beaconGlow);
 
-  // 8. 4 Steerable / Spinning Snow Tires
+  // Wheels (4x4 or 6x6)
   const wheelMeshes: THREE.Object3D[] = [];
+  const wheelRadius = isUnimog ? 0.56 : isTitan ? 0.52 : isCoupe ? 0.4 : 0.46;
+  const wheelWidth = isUnimog || isTitan ? 0.42 : 0.36;
+
   const createWheel = (): THREE.Group => {
     const wg = new THREE.Group();
-    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.36, 18), tireMat);
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth, 18), tireMat);
     tire.rotation.z = Math.PI / 2;
     tire.castShadow = true;
     wg.add(tire);
 
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.39, 12), chromeMat);
+    const hub = new THREE.Mesh(
+      new THREE.CylinderGeometry(wheelRadius * 0.54, wheelRadius * 0.54, wheelWidth + 0.03, 12),
+      isCoupe ? accentMat : chromeMat,
+    );
     hub.rotation.z = Math.PI / 2;
     wg.add(hub);
 
-    const lug = new THREE.Mesh(new THREE.BoxGeometry(0.41, 0.12, 0.12), steelMat);
+    const lug = new THREE.Mesh(new THREE.BoxGeometry(wheelWidth + 0.05, 0.12, 0.12), steelMat);
     wg.add(lug);
     return wg;
   };
 
+  const trackX = isTitan ? 1.02 : 0.92;
+  const frontZ = isTitan ? 1.48 : 1.25;
+
   const frontLeftPivot = new THREE.Group();
-  frontLeftPivot.position.set(-0.92, 0.46, 1.25);
+  frontLeftPivot.position.set(-trackX, wheelRadius, frontZ);
   const flWheel = createWheel();
   frontLeftPivot.add(flWheel);
   chassisGroup.add(frontLeftPivot);
   wheelMeshes.push(flWheel);
 
   const frontRightPivot = new THREE.Group();
-  frontRightPivot.position.set(0.92, 0.46, 1.25);
+  frontRightPivot.position.set(trackX, wheelRadius, frontZ);
   const frWheel = createWheel();
   frontRightPivot.add(frWheel);
   chassisGroup.add(frontRightPivot);
   wheelMeshes.push(frWheel);
 
-  const rlWheel = createWheel();
-  rlWheel.position.set(-0.94, 0.46, -1.12);
-  chassisGroup.add(rlWheel);
-  wheelMeshes.push(rlWheel);
+  const rearAxlesZ = isTitan ? [-0.72, -1.92] : [-1.12];
+  for (const rz of rearAxlesZ) {
+    const rl = createWheel();
+    rl.position.set(-trackX - 0.02, wheelRadius, rz);
+    chassisGroup.add(rl);
+    wheelMeshes.push(rl);
 
-  const rrWheel = createWheel();
-  rrWheel.position.set(0.94, 0.46, -1.12);
-  chassisGroup.add(rrWheel);
-  wheelMeshes.push(rrWheel);
+    const rr = createWheel();
+    rr.position.set(trackX + 0.02, wheelRadius, rz);
+    chassisGroup.add(rr);
+    wheelMeshes.push(rr);
+  }
 
-  // 9. Articulated Curved V-Plow Blade & Expandable Wings
+  // Articulated Curved V-Plow Blade & Expandable Wings
   const bladeGroup = new THREE.Group();
-  bladeGroup.position.set(0, 0.08, 2.48);
+  bladeGroup.position.set(0, 0.08, bladeZ);
   chassisGroup.add(bladeGroup);
 
   const bladeArcShape = new THREE.Shape();
@@ -551,12 +734,10 @@ export function createSnowplowTruck(
   moldMesh.castShadow = true;
   bladeGroup.add(moldMesh);
 
-  // Steel cutting scraper edge at bottom
   const scraperEdge = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.14, 0.14), chromeMat);
   scraperEdge.position.set(0, 0.08, 0.04);
   bladeGroup.add(scraperEdge);
 
-  // Hydraulic lift arms connecting frame to blade
   const armGeo = new THREE.BoxGeometry(0.14, 0.16, 0.72);
   const armL = new THREE.Mesh(armGeo, steelMat);
   armL.position.set(-0.55, 0.42, -0.35);
@@ -564,7 +745,6 @@ export function createSnowplowTruck(
   armR.position.set(0.55, 0.42, -0.35);
   bladeGroup.add(armL, armR);
 
-  // Expandable side wings (scaled & positioned based on bladeWidth upgrade level)
   const wingGeo = new THREE.BoxGeometry(0.75, 0.86, 0.14);
   const wingLeft = new THREE.Mesh(wingGeo, accentMat);
   wingLeft.castShadow = true;
@@ -584,7 +764,7 @@ export function createSnowplowTruck(
     wingRight.scale.x = 0.55 + (level - 1) * 0.24;
     wingLeft.position.set(-1.3 - wingExt * 0.85, 0.48, -0.14);
     wingRight.position.set(1.3 + wingExt * 0.85, 0.48, -0.14);
-    bladeGroup.scale.x = 1 + (level - 1) * 0.07;
+    bladeGroup.scale.x = baseBladeScale * (1 + (level - 1) * 0.07);
   };
   setBladeLevel(1);
 

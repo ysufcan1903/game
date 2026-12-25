@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { SnowPlowEngine } from './game/SnowPlowEngine';
-import { GameHudSnapshot, GameScreen, PersistentSave, UpgradeKey, createDefaultSave, loadSave } from './game/types';
+import { GameHudSnapshot, GameScreen, PersistentSave, UpgradeKey, VehicleId, createDefaultSave, loadSave } from './game/types';
 import { TitleOverlay } from './components/TitleOverlay';
 import { GameHud } from './components/GameHud';
 import { ShopModal } from './components/ShopModal';
+import { TouchControls, TouchInputPayload } from './components/TouchControls';
 
 const INITIAL_HUD: GameHudSnapshot = {
   screen: 'title',
@@ -37,6 +38,10 @@ export default function App() {
   const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
   const [saveSnapshot, setSaveSnapshot] = useState<PersistentSave>(() => loadSave() ?? createDefaultSave());
   const [contextLost, setContextLost] = useState(false);
+  const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 1024;
+  });
 
   useEffect(() => {
     const el = mountRef.current;
@@ -110,6 +115,18 @@ export default function App() {
     [refreshSave],
   );
 
+  const handleSelectVehicle = useCallback(
+    (vehicleId: VehicleId) => {
+      engineRef.current?.selectOrBuyVehicle(vehicleId);
+      refreshSave();
+    },
+    [refreshSave],
+  );
+
+  const handleTouchChange = useCallback((input: TouchInputPayload) => {
+    engineRef.current?.setTouchInput(input);
+  }, []);
+
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#121c2b]">
       {/* Isolated WebGL Viewport Container */}
@@ -136,14 +153,24 @@ export default function App() {
         />
       )}
 
-      {/* Active Gameplay HUD */}
+      {/* Active Gameplay HUD & Touch Controls */}
       {hud.screen === 'playing' && (
-        <GameHud
-          hud={hud}
-          onToggleShop={handleToggleShop}
-          onTogglePause={() => engineRef.current?.togglePause()}
-          onToggleMute={() => engineRef.current?.toggleMute()}
-        />
+        <>
+          <GameHud
+            hud={hud}
+            showTouchControls={showTouchControls}
+            onToggleTouchControls={() => setShowTouchControls((prev) => !prev)}
+            onToggleShop={handleToggleShop}
+            onTogglePause={() => engineRef.current?.togglePause()}
+            onToggleMute={() => engineRef.current?.toggleMute()}
+          />
+          {showTouchControls && (
+            <TouchControls
+              onTouchChange={handleTouchChange}
+              boostCharge={hud.boostCharge}
+            />
+          )}
+        </>
       )}
 
       {/* Garage Shop Modal */}
@@ -151,6 +178,7 @@ export default function App() {
         <ShopModal
           save={saveSnapshot}
           onBuyUpgrade={handleBuyUpgrade}
+          onSelectVehicle={handleSelectVehicle}
           onSelectPaint={handleSelectPaint}
           onClose={handleCloseShop}
         />
