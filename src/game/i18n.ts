@@ -18,13 +18,11 @@ export const LANGUAGES: LanguageOption[] = [
 ];
 
 export function detectDefaultLanguage(): LanguageCode {
-  if (typeof navigator === 'undefined') return 'tr';
-  const lang = (navigator.language || 'tr').toLowerCase();
-  if (lang.startsWith('tr')) return 'tr';
-  if (lang.startsWith('az')) return 'az';
-  if (lang.startsWith('de')) return 'de';
-  if (lang.startsWith('ru')) return 'ru';
-  if (lang.startsWith('es')) return 'es';
+  if (typeof navigator === 'undefined') return 'en';
+  const rawLang = (navigator.language || navigator.languages?.[0] || 'en').toLowerCase().trim();
+  if (rawLang === 'tr' || rawLang.startsWith('tr-') || rawLang.startsWith('tr_')) {
+    return 'tr';
+  }
   return 'en';
 }
 
