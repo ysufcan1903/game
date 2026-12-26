@@ -1,9 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Check, Eye, ShieldCheck, Sparkles, Truck, Wrench } from 'lucide-react';
+import { ArrowLeft, Check, Eye, Truck, Wrench } from 'lucide-react';
 import { getFrostcrestStrings } from '../game/i18n';
 import {
-  IAP_PACKS,
-  IapPack,
   MOD_CATALOG,
   ModSlot,
   PAINT_CATALOG,
@@ -15,7 +13,7 @@ import {
   getUpgradeCost,
 } from '../game/types';
 
-type ShopTab = 'vehicles' | 'paints' | 'upgrades' | 'mods' | 'store';
+type ShopTab = 'vehicles' | 'paints' | 'upgrades' | 'mods';
 
 interface ShopModalProps {
   hud: PlowHudSnapshot;
@@ -25,7 +23,6 @@ interface ShopModalProps {
   onBuyOrSelectPaint: (id: string) => void;
   onBuyUpgrade: (key: UpgradeKey) => void;
   onBuyOrSelectMod: (id: string) => void;
-  onPurchaseIap: (packId: string) => void;
 }
 
 export const ShopModal: React.FC<ShopModalProps> = ({
@@ -36,46 +33,34 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   onBuyOrSelectPaint,
   onBuyUpgrade,
   onBuyOrSelectMod,
-  onPurchaseIap,
 }) => {
   const s = getFrostcrestStrings(hud.language);
   const [tab, setTab] = useState<ShopTab>('vehicles');
-  const [pendingPack, setPendingPack] = useState<IapPack | null>(null);
-  const [successNote, setSuccessNote] = useState<string | null>(null);
 
   const tabs: { id: ShopTab; label: string }[] = [
     { id: 'vehicles', label: s.tabVehicles },
     { id: 'paints', label: s.tabPaints },
     { id: 'upgrades', label: s.tabUpgrades },
     { id: 'mods', label: s.tabMods },
-    { id: 'store', label: s.tabStore },
   ];
 
   const modSlots: ModSlot[] = ['blade', 'beacon', 'rimTrim', 'exhaust'];
 
-  const handleConfirmPack = () => {
-    if (!pendingPack) return;
-    const packInfo = s.iapPacks[pendingPack.id];
-    onPurchaseIap(pendingPack.id);
-    setSuccessNote(s.packSuccessBanner(packInfo.name, pendingPack.coins.toLocaleString()));
-    setPendingPack(null);
-  };
-
   return (
     <div translate="no" className="notranslate absolute inset-0 z-30 pointer-events-none flex flex-col justify-between">
       {/* Top Bar leaving upper 3D turntable open */}
-      <div className="pointer-events-auto p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 bg-[#09111d]/92 border border-white/15 rounded-xl px-3 py-2 shadow-xl">
+      <div className="pointer-events-auto p-2 sm:p-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 bg-[#09111d]/92 border border-white/15 rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2 shadow-xl">
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-200 hover:text-white pr-2 border-r border-white/12"
+            className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-slate-200 hover:text-white pr-2 border-r border-white/12"
           >
-            <ArrowLeft className="w-4 h-4 text-sky-400" />
+            <ArrowLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-400" />
             <span>{s.backToWorldBtn}</span>
           </button>
-          <span className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-1.5">
-            <Truck className="w-4 h-4 text-sky-400" />
+          <span className="font-display text-xs sm:text-base font-bold text-white flex items-center gap-1.5">
+            <Truck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-400" />
             <span>{s.garageTitle}</span>
           </span>
         </div>
@@ -83,7 +68,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
         <div className="flex items-center gap-2">
           <div key="preview-slot">
             {hud.previewVehicleId && hud.previewVehicleId !== hud.vehicleId ? (
-              <div key="preview-active" className="bg-sky-950/92 border border-sky-400/50 rounded-xl px-3 py-1.5 flex items-center gap-2 text-xs text-sky-200 shadow-lg">
+              <div key="preview-active" className="bg-sky-950/92 border border-sky-400/50 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-[11px] sm:text-xs text-sky-200 shadow-lg">
                 <Eye className="w-3.5 h-3.5 text-sky-400" />
                 <span>{`${s.previewingLabel}: `}<strong>{s.vehicles[hud.previewVehicleId].name}</strong></span>
                 <button
@@ -97,21 +82,21 @@ export const ShopModal: React.FC<ShopModalProps> = ({
             ) : null}
           </div>
 
-          <div className="bg-[#09111d]/92 border border-amber-400/35 rounded-xl px-3.5 py-2 font-mono-num text-sm sm:text-base font-bold text-amber-300 shadow-xl">
+          <div className="bg-[#09111d]/92 border border-amber-400/35 rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 font-mono-num text-xs sm:text-base font-bold text-amber-300 shadow-xl">
             <span>{`$${hud.coins.toLocaleString()}`}</span>
           </div>
         </div>
       </div>
 
       {/* Bottom Half-Height Garage Drawer */}
-      <div className="pointer-events-auto bg-[#09111d]/95 border-t border-white/15 rounded-t-2xl shadow-2xl h-[55vh] min-h-[320px] flex flex-col">
-        <div className="flex items-center gap-1.5 px-3 sm:px-5 pt-3 pb-2 border-b border-white/10 overflow-x-auto shrink-0">
+      <div className="pointer-events-auto bg-[#09111d]/95 border-t border-white/15 rounded-t-2xl shadow-2xl h-[55dvh] min-h-[300px] flex flex-col">
+        <div className="flex items-center gap-1.5 px-2.5 sm:px-5 pt-2.5 pb-2 border-b border-white/10 overflow-x-auto shrink-0">
           {tabs.map((t) => (
             <button
               key={`tab-${t.id}`}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-display font-semibold whitespace-nowrap transition-colors ${
+              className={`px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl text-xs sm:text-sm font-display font-semibold whitespace-nowrap transition-colors ${
                 tab === t.id
                   ? 'bg-sky-500 text-slate-950'
                   : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
@@ -418,107 +403,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
               })}
             </div>
           )}
-
-          {tab === 'store' && (
-            <div key="panel-store" className="space-y-3">
-              <div key="vip-banner-slot">
-                {hud.vipPass ? (
-                  <div className="rounded-xl bg-amber-500/15 border border-amber-400/45 px-4 py-2.5 text-xs sm:text-sm font-bold text-amber-200 flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0" />
-                    <span>{s.vipActiveBanner}</span>
-                  </div>
-                ) : null}
-              </div>
-
-              <div key="pack-success-slot">
-                {successNote ? (
-                  <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/45 px-4 py-2.5 text-xs sm:text-sm font-semibold text-emerald-200">
-                    <span>{successNote}</span>
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {IAP_PACKS.map((pack) => {
-                  const info = s.iapPacks[pack.id];
-                  const ownedOneTime =
-                    Boolean(pack.grantsVip && hud.vipPass) ||
-                    (Boolean(pack.unlocksVehicle) && hud.save.purchasedIapIds.includes(pack.id));
-
-                  return (
-                    <div
-                      key={`iap-${pack.id}`}
-                      className={`rounded-xl border p-3.5 flex flex-col justify-between gap-3 ${
-                        pack.featured
-                          ? 'bg-amber-950/35 border-amber-400/50'
-                          : 'bg-slate-900/85 border-white/10'
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-center gap-1.5 text-sm font-display font-bold text-white">
-                          <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-                          <span>{info.name}</span>
-                        </div>
-                        <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                          <span>{info.desc}</span>
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={ownedOneTime}
-                        onClick={() => setPendingPack(pack)}
-                        className={`w-full py-2.5 rounded-lg text-xs font-bold transition-colors ${
-                          ownedOneTime
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                            : pack.featured
-                              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                              : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                        }`}
-                      >
-                        <span>{ownedOneTime ? s.ownedForever : s.getPackBtn(pack.priceLabel)}</span>
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
       </div>
-
-      {/* Purchase Confirmation Modal */}
-      {pendingPack ? (
-        <div key="confirm-modal" className="pointer-events-auto fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="bg-[#0b1526] border border-white/15 rounded-2xl p-5 max-w-sm w-full shadow-2xl">
-            <h3 className="font-display text-lg font-bold text-white">
-              <span>{s.confirmTitle}</span>
-            </h3>
-            <p className="text-sm text-slate-300 mt-1.5">
-              <span>{s.iapPacks[pendingPack.id].name}</span>
-            </p>
-            <p className="text-xs text-slate-400 mt-1">
-              <span>{s.confirmDesc}</span>
-            </p>
-            <div className="mt-5 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setPendingPack(null)}
-                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
-              >
-                <span>{s.cancelBtn}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmPack}
-                className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold"
-              >
-                <span>{`${s.confirmBtn} (${pendingPack.priceLabel})`}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 };

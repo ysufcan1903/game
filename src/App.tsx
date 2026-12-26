@@ -35,7 +35,7 @@ export function App() {
   const s = hud ? getFrostcrestStrings(hud.language) : null;
 
   return (
-    <div translate="no" className="notranslate relative w-full h-full bg-[#09111d] select-none overflow-hidden">
+    <div translate="no" className="notranslate relative w-screen h-[100dvh] bg-[#09111d] select-none overflow-hidden touch-none">
       {/* Live 3D Frostcrest Viewport */}
       <div ref={containerRef} className="absolute inset-0 w-full h-full" />
 
@@ -79,7 +79,6 @@ export function App() {
             onBuyOrSelectPaint={(id) => engine?.buyOrSelectPaint(id)}
             onBuyUpgrade={(key) => engine?.buyUpgrade(key)}
             onBuyOrSelectMod={(id) => engine?.buyOrSelectMod(id)}
-            onPurchaseIap={(packId) => engine?.purchaseIapPack(packId)}
           />
         ) : null}
       </div>

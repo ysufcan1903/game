@@ -289,23 +289,6 @@ export const MOD_CATALOG: ModItem[] = [
   { id: 'exhaust:gold', slot: 'exhaust', price: 140000, colorHex: '#f59e0b' },
 ];
 
-export interface IapPack {
-  id: string;
-  priceLabel: string;
-  coins: number;
-  grantsVip?: boolean;
-  unlocksVehicle?: VehicleId;
-  unlocksPaint?: string;
-  featured?: boolean;
-}
-
-export const IAP_PACKS: IapPack[] = [
-  { id: 'vip_club', priceLabel: '$4.99', coins: 28000, grantsVip: true, featured: true },
-  { id: 'starter_coins', priceLabel: '$1.99', coins: 16000 },
-  { id: 'heavy_vault', priceLabel: '$4.99', coins: 75000 },
-  { id: 'dozer_bundle', priceLabel: '$9.99', coins: 180000, unlocksVehicle: 'rig_dozer', unlocksPaint: 'caterpillar_gold' },
-];
-
 export interface MissionProgress {
   id: string;
   label: string;
@@ -331,8 +314,6 @@ export interface PersistentSave {
   upgrades: Record<UpgradeKey, number>;
   mods: Record<ModSlot, string>;
   unlockedMods: string[];
-  vipPass: boolean;
-  purchasedIapIds: string[];
   muted: boolean;
   bestCombo: number;
 }
@@ -359,7 +340,6 @@ export interface PlowHudSnapshot {
   timeRemaining: number;
   stormWave: number;
   muted: boolean;
-  vipPass: boolean;
   activeMissions: MissionProgress[];
   bannerText: string | null;
   bannerTone: 'gold' | 'cyan' | 'emerald' | 'rose';
@@ -411,8 +391,6 @@ export function createDefaultSave(): PersistentSave {
       exhaust: 'exhaust:stock',
     },
     unlockedMods: ['blade:steel', 'beacon:amber', 'rimTrim:stock', 'exhaust:stock'],
-    vipPass: false,
-    purchasedIapIds: [],
     muted: false,
     bestCombo: 1,
   };
@@ -464,8 +442,6 @@ export function loadSave(): PersistentSave {
         exhaust: parsed.mods?.exhaust ?? 'exhaust:stock',
       },
       unlockedMods: Array.isArray(parsed.unlockedMods) && parsed.unlockedMods.length > 0 ? parsed.unlockedMods : def.unlockedMods,
-      vipPass: Boolean(parsed.vipPass),
-      purchasedIapIds: Array.isArray(parsed.purchasedIapIds) ? parsed.purchasedIapIds : [],
       muted: Boolean(parsed.muted),
       bestCombo: typeof parsed.bestCombo === 'number' ? parsed.bestCombo : 1,
     };

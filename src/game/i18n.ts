@@ -34,7 +34,6 @@ export interface FrostcrestStrings {
   selectModeHeading: string;
   startShiftBtn: string;
   garageBtn: string;
-  vipBadge: string;
   languageLabel: string;
   controlsDesktop: string;
   controlsMobile: string;
@@ -85,7 +84,6 @@ export interface FrostcrestStrings {
   tabPaints: string;
   tabUpgrades: string;
   tabMods: string;
-  tabStore: string;
 
   equipped: string;
   selectBtn: string;
@@ -101,22 +99,12 @@ export interface FrostcrestStrings {
   statPower: string;
   statPayout: (pct: number) => string;
 
-  vipActiveBanner: string;
-  getPackBtn: (price: string) => string;
-  ownedForever: string;
-  confirmTitle: string;
-  confirmDesc: string;
-  cancelBtn: string;
-  confirmBtn: string;
-  packSuccessBanner: (name: string, coins: string) => string;
-
   modes: Record<ModeId, { name: string; surface: string; desc: string }>;
   vehicles: Record<VehicleId, { name: string; desc: string }>;
   paints: Record<string, { name: string; quality: string }>;
   upgrades: Record<UpgradeKey, { name: string; desc: string }>;
   modSlots: Record<ModSlot, string>;
   mods: Record<string, string>;
-  iapPacks: Record<string, { name: string; desc: string }>;
 }
 
 const UPGRADES_EN: Record<UpgradeKey, { name: string; desc: string }> = {
@@ -281,11 +269,10 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     subtitle: '3D Gerçekçi Kar, Çamur, Kum, Su & Toz Temizleme · Drift Kombosu · 20 İş Aracı',
     selectModeHeading: 'Temizleme Modu & Harita Seç',
     startShiftBtn: 'Temizliğe Başla',
-    garageBtn: 'Garaj & Mağaza',
-    vipBadge: 'VIP ÜYE',
+    garageBtn: 'Garaj',
     languageLabel: 'Dil',
     controlsDesktop: 'WASD / Oklar: Sür · Boşluk: Turbo · Shift: Drift · H: Tepe Lambası / Korna',
-    controlsMobile: 'Sol: Direksiyon · Sağ: Gaz, Geri, Drift & Turbo',
+    controlsMobile: 'Sol: Sanal Joystick · Sağ: Gaz, Geri, Drift & Turbo',
     clearedLabel: 'Temizlenen',
     moundsLabel: 'Yığınlar',
     coinsLabel: 'Para',
@@ -326,7 +313,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     tabPaints: 'Boya (8)',
     tabUpgrades: 'Yükseltme (18)',
     tabMods: 'Modifiye (20)',
-    tabStore: 'VIP & Mağaza',
     equipped: 'Seçili',
     selectBtn: 'Kullan',
     previewBtn: 'Önizle',
@@ -340,14 +326,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     statBlade: 'Genişlik',
     statPower: 'Kazıma',
     statPayout: (pct) => `+%${pct} Kazanç`,
-    vipActiveBanner: 'VIP AKTİF · 2x Para · +%25 Genişlik · +50% Turbo',
-    getPackBtn: (price) => `Satın Al · ${price}`,
-    ownedForever: 'Sahip Olundu',
-    confirmTitle: 'Mağaza Satın Alma Onayı',
-    confirmDesc: 'Onayladığında paket anında hesabına eklenir.',
-    cancelBtn: 'Vazgeç',
-    confirmBtn: 'Onayla',
-    packSuccessBanner: (name, coins) => `${name} aktif edildi! +$${coins}`,
     modes: {
       snow: { name: 'Frostcrest Kar Kasabası', surface: 'Kar', desc: 'Dağ kasabasındaki kar yığınlarını ve kümelerini temizle' },
       mud: { name: 'Bataklık Çamur Vadisi', surface: 'Çamur', desc: 'Yağmur sonrası ağır çamur yığınlarını kazı' },
@@ -361,23 +339,16 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     upgrades: UPGRADES_TR,
     modSlots: { blade: 'Ön Bıçak Tipi', beacon: 'Tepe Lambası', rimTrim: 'Jant Çemberi', exhaust: 'Egzoz Bacası' },
     mods: MODS_TR,
-    iapPacks: {
-      vip_club: { name: 'VIP Kulüp Üyeliği', desc: 'Kalıcı 2x Para, +%25 Bıçak Genişliği, +50% Turbo ve 28.000 $' },
-      starter_coins: { name: 'Başlangıç Kasa Paketi', desc: '16.000 $ oyun parası' },
-      heavy_vault: { name: 'Ağır İş Kasası', desc: '75.000 $ oyun parası' },
-      dozer_bundle: { name: 'Dozer Süper Paketi', desc: 'Timberwolf D8 Dozer + Şantiye Sarısı + 180.000 $' },
-    },
   },
   en: {
     gameTitle: 'FROSTCREST PLOW',
     subtitle: '3D Realistic Snow, Mud, Sand, Floodwater & Dust Clearing · 20 Heavy Rigs',
     selectModeHeading: 'Select Clearing Mode & Map',
     startShiftBtn: 'Start Clearing',
-    garageBtn: 'Garage & Shop',
-    vipBadge: 'VIP CLUB',
+    garageBtn: 'Garage',
     languageLabel: 'Language',
     controlsDesktop: 'WASD / Arrows: Drive · Space: Turbo · Shift: Drift · H: Beacon & Horn',
-    controlsMobile: 'Left: Steering · Right: Gas, Reverse, Drift & Turbo',
+    controlsMobile: 'Left: Joystick · Right: Gas, Reverse, Drift & Turbo',
     clearedLabel: 'Cleared',
     moundsLabel: 'Mounds',
     coinsLabel: 'Cash',
@@ -418,7 +389,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     tabPaints: 'Paints (8)',
     tabUpgrades: 'Upgrades (18)',
     tabMods: 'Mods (20)',
-    tabStore: 'VIP & Store',
     equipped: 'Equipped',
     selectBtn: 'Equip',
     previewBtn: 'Preview',
@@ -432,14 +402,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     statBlade: 'Width',
     statPower: 'Cut',
     statPayout: (pct) => `+${pct}% Cash`,
-    vipActiveBanner: 'VIP ACTIVE · 2x Cash · +25% Width · +50% Turbo',
-    getPackBtn: (price) => `Purchase · ${price}`,
-    ownedForever: 'Owned',
-    confirmTitle: 'Store Purchase Confirmation',
-    confirmDesc: 'Confirm to immediately unlock this pack on your profile.',
-    cancelBtn: 'Cancel',
-    confirmBtn: 'Confirm',
-    packSuccessBanner: (name, coins) => `${name} activated! +$${coins}`,
     modes: {
       snow: { name: 'Frostcrest Snow Village', surface: 'Snow', desc: 'Clear alpine snowdrifts and deep town mounds' },
       mud: { name: 'Sunken Mud Basin', surface: 'Mud', desc: 'Scrape heavy storm clay and mud heaps off roads' },
@@ -453,23 +415,16 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     upgrades: UPGRADES_EN,
     modSlots: { blade: 'Front Attachment', beacon: 'Roof Beacon', rimTrim: 'Wheel / Track Trim', exhaust: 'Exhaust Stack' },
     mods: MODS_EN,
-    iapPacks: {
-      vip_club: { name: 'VIP Club Membership', desc: '2x Cash Forever, +25% Blade Width, +50% Turbo & $28,000' },
-      starter_coins: { name: 'Starter Cash Pack', desc: '$16,000 game cash' },
-      heavy_vault: { name: 'Heavy Ops Vault', desc: '$75,000 game cash' },
-      dozer_bundle: { name: 'Dozer Super Bundle', desc: 'Timberwolf D8 Dozer + Quarry Gold + $180,000' },
-    },
   },
   az: {
     gameTitle: 'FROSTCREST PLOW',
     subtitle: '3D Realistik Qar, Palçıq, Qum, Su & Toz Təmizləmə · 20 Texnika',
     selectModeHeading: 'Təmizləmə Rejimi & Xəritə Seç',
     startShiftBtn: 'Təmizliyə Başla',
-    garageBtn: 'Qaraj & Mağaza',
-    vipBadge: 'VIP ÜZV',
+    garageBtn: 'Qaraj',
     languageLabel: 'Dil',
     controlsDesktop: 'WASD: Sür · Boşluq: Turbo · Shift: Drift · H: İşıq / Siqnal',
-    controlsMobile: 'Sol: Sükan · Sağ: Qaz, Geri, Drift & Turbo',
+    controlsMobile: 'Sol: Joystick · Sağ: Qaz, Geri, Drift & Turbo',
     clearedLabel: 'Təmizlənən',
     moundsLabel: 'Yığınlar',
     coinsLabel: 'Pul',
@@ -510,7 +465,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     tabPaints: 'Boya (8)',
     tabUpgrades: 'Gücləndirmə (18)',
     tabMods: 'Modifikasiya (20)',
-    tabStore: 'VIP & Mağaza',
     equipped: 'Seçili',
     selectBtn: 'Seç',
     previewBtn: 'Önbaxış',
@@ -524,14 +478,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     statBlade: 'En',
     statPower: 'Güc',
     statPayout: (pct) => `+%${pct} Pul`,
-    vipActiveBanner: 'VIP AKTİV · 2x Pul · +%25 En',
-    getPackBtn: (price) => `Al · ${price}`,
-    ownedForever: 'Aktiv',
-    confirmTitle: 'Alış Təsdiqi',
-    confirmDesc: 'Paket dərhal hesabınıza əlavə olunacaq.',
-    cancelBtn: 'Ləğv Et',
-    confirmBtn: 'Təsdiqlə',
-    packSuccessBanner: (name, coins) => `${name} aktivləşdi! +$${coins}`,
     modes: {
       snow: { name: 'Frostcrest Qar Şəhərciyi', surface: 'Qar', desc: 'Dağ yollarındakı qar yığınlarını təmizlə' },
       mud: { name: 'Palçıq Vadisi', surface: 'Palçıq', desc: 'Yağışdan sonra ağır palçığı təmizlə' },
@@ -545,23 +491,16 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     upgrades: UPGRADES_TR,
     modSlots: { blade: 'Ön Bıçaq', beacon: 'Mayak', rimTrim: 'Disk Lenti', exhaust: 'Eqzoz' },
     mods: MODS_TR,
-    iapPacks: {
-      vip_club: { name: 'VIP Klub', desc: '2x Pul, +%25 En, +50% Turbo & $28,000' },
-      starter_coins: { name: 'Başlanğıc Paketi', desc: '$16,000' },
-      heavy_vault: { name: 'Böyük Kassa', desc: '$75,000' },
-      dozer_bundle: { name: 'Dozer Paketi', desc: 'Timberwolf D8 Dozer + Sarı Boya + $180,000' },
-    },
   },
   de: {
     gameTitle: 'FROSTCREST PLOW',
     subtitle: '3D Realistisches Schnee-, Schlamm-, Sand-, Wasser- & Staubräumen · 20 Fahrzeuge',
     selectModeHeading: 'Räummodus & Karte wählen',
     startShiftBtn: 'Schicht starten',
-    garageBtn: 'Garage & Shop',
-    vipBadge: 'VIP CLUB',
+    garageBtn: 'Garage',
     languageLabel: 'Sprache',
     controlsDesktop: 'WASD: Fahren · Leertaste: Turbo · Shift: Drift · H: Rundumleuchte',
-    controlsMobile: 'Links: Lenkung · Rechts: Gas, Rückwärts, Drift & Turbo',
+    controlsMobile: 'Links: Joystick · Rechts: Gas, Rückwärts, Drift & Turbo',
     clearedLabel: 'Geräumt',
     moundsLabel: 'Haufen',
     coinsLabel: 'Geld',
@@ -602,7 +541,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     tabPaints: 'Lacke (8)',
     tabUpgrades: 'Upgrades (18)',
     tabMods: 'Tuning (20)',
-    tabStore: 'VIP & Shop',
     equipped: 'Aktiv',
     selectBtn: 'Wählen',
     previewBtn: 'Vorschau',
@@ -616,14 +554,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     statBlade: 'Breite',
     statPower: 'Kraft',
     statPayout: (pct) => `+${pct}% Lohn`,
-    vipActiveBanner: 'VIP AKTIV · 2x Geld · +25% Breite',
-    getPackBtn: (price) => `Kaufen · ${price}`,
-    ownedForever: 'Besitzt',
-    confirmTitle: 'Kauf bestätigen',
-    confirmDesc: 'Paket sofort freischalten.',
-    cancelBtn: 'Abbrechen',
-    confirmBtn: 'Bestätigen',
-    packSuccessBanner: (name, coins) => `${name} aktiv! +$${coins}`,
     modes: {
       snow: { name: 'Frostcrest Schneedorf', surface: 'Schnee', desc: 'Tiefe Schneeverwehungen räumen' },
       mud: { name: 'Schlammbecken-Tal', surface: 'Schlamm', desc: 'Schweren Schlamm abtragen' },
@@ -637,23 +567,16 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     upgrades: UPGRADES_EN,
     modSlots: { blade: 'Schild', beacon: 'Leuchte', rimTrim: 'Felgen', exhaust: 'Auspuff' },
     mods: MODS_EN,
-    iapPacks: {
-      vip_club: { name: 'VIP Club', desc: '2x Geld, +25% Breite & $28.000' },
-      starter_coins: { name: 'Startpaket', desc: '$16.000' },
-      heavy_vault: { name: 'Profi-Tresor', desc: '$75.000' },
-      dozer_bundle: { name: 'Dozer-Paket', desc: 'Timberwolf D8 Dozer + Baugelb + $180.000' },
-    },
   },
   ru: {
     gameTitle: 'FROSTCREST PLOW',
     subtitle: '3D Реалистичная Уборка Снега, Грязи, Песка, Воды и Пыли · 20 Машин',
     selectModeHeading: 'Выбор режима и карты',
     startShiftBtn: 'Начать уборку',
-    garageBtn: 'Гараж и магазин',
-    vipBadge: 'VIP КЛУБ',
+    garageBtn: 'Гараж',
     languageLabel: 'Язык',
     controlsDesktop: 'WASD: Езда · Пробел: Турбо · Shift: Дрифт · H: Маяк',
-    controlsMobile: 'Слева: Руль · Справа: Газ, Задний, Дрифт и Турбо',
+    controlsMobile: 'Слева: Джойстик · Справа: Газ, Задний, Дрифт и Турбо',
     clearedLabel: 'Убрано',
     moundsLabel: 'Сугробы',
     coinsLabel: 'Деньги',
@@ -694,7 +617,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     tabPaints: 'Краска (8)',
     tabUpgrades: 'Улучшения (18)',
     tabMods: 'Тюнинг (20)',
-    tabStore: 'VIP и Магазин',
     equipped: 'Выбрано',
     selectBtn: 'Выбрать',
     previewBtn: 'Просмотр',
@@ -708,14 +630,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     statBlade: 'Шир.',
     statPower: 'Сила',
     statPayout: (pct) => `+${pct}% Доход`,
-    vipActiveBanner: 'VIP АКТИВЕН · 2x Деньги · +25% Ширина',
-    getPackBtn: (price) => `Купить · ${price}`,
-    ownedForever: 'Куплено',
-    confirmTitle: 'Подтверждение покупки',
-    confirmDesc: 'Набор сразу появится в вашем профиле.',
-    cancelBtn: 'Отмена',
-    confirmBtn: 'Подтвердить',
-    packSuccessBanner: (name, coins) => `${name} активирован! +$${coins}`,
     modes: {
       snow: { name: 'Снежный Фросткрест', surface: 'Снег', desc: 'Расчистка глубоких сугробов в горах' },
       mud: { name: 'Грязевая Долина', surface: 'Грязь', desc: 'Уборка вязкой грязи после ливня' },
@@ -729,23 +643,16 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     upgrades: UPGRADES_EN,
     modSlots: { blade: 'Отвал', beacon: 'Маяк', rimTrim: 'Диски', exhaust: 'Выхлоп' },
     mods: MODS_EN,
-    iapPacks: {
-      vip_club: { name: 'VIP Клуб', desc: '2x Деньги, +25% Ширина и $28,000' },
-      starter_coins: { name: 'Стартовый набор', desc: '$16,000' },
-      heavy_vault: { name: 'Большой сейф', desc: '$75,000' },
-      dozer_bundle: { name: 'Набор Бульдозера', desc: 'Timberwolf D8 + Жёлтый цвет + $180,000' },
-    },
   },
   es: {
     gameTitle: 'FROSTCREST PLOW',
     subtitle: 'Limpieza 3D Realista de Nieve, Barro, Arena, Agua y Polvo · 20 Vehículos',
     selectModeHeading: 'Elegir Modo y Mapa',
     startShiftBtn: 'Iniciar Limpieza',
-    garageBtn: 'Garaje y Tienda',
-    vipBadge: 'CLUB VIP',
+    garageBtn: 'Garaje',
     languageLabel: 'Idioma',
     controlsDesktop: 'WASD: Conducir · Espacio: Turbo · Shift: Derrape · H: Baliza',
-    controlsMobile: 'Izq: Dirección · Der: Gas, Reversa, Derrape y Turbo',
+    controlsMobile: 'Izq: Joystick · Der: Gas, Reversa, Derrape y Turbo',
     clearedLabel: 'Limpiado',
     moundsLabel: 'Montículos',
     coinsLabel: 'Dinero',
@@ -786,7 +693,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     tabPaints: 'Pinturas (8)',
     tabUpgrades: 'Mejoras (18)',
     tabMods: 'Mods (20)',
-    tabStore: 'VIP y Tienda',
     equipped: 'Equipado',
     selectBtn: 'Usar',
     previewBtn: 'Vista previa',
@@ -800,14 +706,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     statBlade: 'Ancho',
     statPower: 'Corte',
     statPayout: (pct) => `+${pct}% Dinero`,
-    vipActiveBanner: 'VIP ACTIVO · 2x Dinero · +25% Ancho',
-    getPackBtn: (price) => `Comprar · ${price}`,
-    ownedForever: 'Adquirido',
-    confirmTitle: 'Confirmar Compra',
-    confirmDesc: 'Se desbloqueará inmediatamente.',
-    cancelBtn: 'Cancelar',
-    confirmBtn: 'Confirmar',
-    packSuccessBanner: (name, coins) => `¡${name} activado! +$${coins}`,
     modes: {
       snow: { name: 'Pueblo Nevado Frostcrest', surface: 'Nieve', desc: 'Despeja la nieve en calles alpinas' },
       mud: { name: 'Valle de Barro', surface: 'Barro', desc: 'Limpia el lodo tras la tormenta' },
@@ -821,12 +719,6 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     upgrades: UPGRADES_EN,
     modSlots: { blade: 'Pala Frontal', beacon: 'Baliza', rimTrim: 'Llantas', exhaust: 'Escape' },
     mods: MODS_EN,
-    iapPacks: {
-      vip_club: { name: 'Club VIP', desc: '2x Dinero, +25% Ancho y $28,000' },
-      starter_coins: { name: 'Pack Inicial', desc: '$16,000' },
-      heavy_vault: { name: 'Bóveda Pesada', desc: '$75,000' },
-      dozer_bundle: { name: 'Pack Oruga', desc: 'Timberwolf D8 + Amarillo + $180,000' },
-    },
   },
 };
 

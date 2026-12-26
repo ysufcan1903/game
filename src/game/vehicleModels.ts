@@ -8,8 +8,10 @@ export interface BuiltRig {
   frontSpinner: THREE.Object3D | null;
   beaconLights: THREE.Mesh[];
   beaconMaterial: THREE.MeshStandardMaterial;
+  taillightMaterial: THREE.MeshStandardMaterial;
   exhaustParticlesOrigin: THREE.Vector3;
   bladeMesh: THREE.Group;
+  bladeRestY: number;
 }
 
 function getModColor(modId: string, fallback: string): string {
@@ -57,10 +59,10 @@ export function buildVehicleModel(
 
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color: paintColor,
-    roughness: paint.roughness,
-    metalness: paint.metalness,
-    clearcoat: paint.clearcoat,
-    clearcoatRoughness: 0.12,
+    roughness: Math.min(0.65, paint.roughness),
+    metalness: Math.max(0.22, paint.metalness),
+    clearcoat: Math.max(0.35, paint.clearcoat),
+    clearcoatRoughness: 0.1,
   });
 
   const trimMat = new THREE.MeshStandardMaterial({
@@ -137,6 +139,13 @@ export function buildVehicleModel(
     roughness: 0.25,
   });
 
+  const headGlowMat = new THREE.MeshBasicMaterial({
+    color: '#fef3c7',
+    transparent: true,
+    opacity: 0.14,
+    depthWrite: false,
+  });
+
   const makeWheel = (radius: number, width: number, x: number, z: number, isFront: boolean, dually = false) => {
     const pivot = new THREE.Group();
     pivot.position.set(x, radius, z);
@@ -144,22 +153,20 @@ export function buildVehicleModel(
 
     const offsets = dually ? [-width * 0.56, width * 0.56] : [0];
     for (const dx of offsets) {
-      const tire = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 18), rubberMat);
+      const tire = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 14), rubberMat);
       tire.rotation.z = Math.PI / 2;
       tire.position.x = dx;
-      tire.castShadow = true;
       spin.add(tire);
 
-      // Sidewall tread ring
-      const tread = new THREE.Mesh(new THREE.TorusGeometry(radius * 0.96, width * 0.14, 6, 16), rubberMat);
-      tread.rotation.y = Math.PI / 2;
-      tread.position.x = dx;
-      spin.add(tread);
-
-      const rim = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.58, radius * 0.58, width + 0.03, 14), rimMat);
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.6, radius * 0.6, width + 0.03, 12), rimMat);
       rim.rotation.z = Math.PI / 2;
       rim.position.x = dx;
       spin.add(rim);
+
+      // Cross spoke bar so wheel rotation is immediately visible at speed
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(width + 0.05, radius * 0.92, radius * 0.18), trimMat);
+      spoke.position.x = dx;
+      spin.add(spoke);
 
       const hub = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.22, radius * 0.22, width + 0.07, 8), trimMat);
       hub.rotation.z = Math.PI / 2;
@@ -219,11 +226,17 @@ export function buildVehicleModel(
 
   const makeLightsAndMirrors = (width: number, hlY: number, hlZ: number, tlZ: number, mirrorY: number, mirrorZ: number) => {
     for (const sx of [-1, 1]) {
-      const hl = new THREE.Mesh(new THREE.BoxGeometry(width * 0.18, 0.14, 0.08), headlightMat);
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(width * 0.19, 0.15, 0.09), headlightMat);
       hl.position.set(sx * width * 0.35, hlY, hlZ);
       group.add(hl);
 
-      const tl = new THREE.Mesh(new THREE.BoxGeometry(width * 0.16, 0.14, 0.08), taillightMat);
+      // Lightweight ground beam cone ahead of headlight (zero shadow cost)
+      const beam = new THREE.Mesh(new THREE.ConeGeometry(0.95, 3.6, 8, 1, true), headGlowMat);
+      beam.rotation.x = Math.PI / 2;
+      beam.position.set(sx * width * 0.35, Math.max(0.2, hlY * 0.35), hlZ - 1.9);
+      group.add(beam);
+
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(width * 0.18, 0.15, 0.09), taillightMat);
       tl.position.set(sx * width * 0.36, hlY, tlZ);
       group.add(tl);
 
@@ -916,7 +929,9 @@ export function buildVehicleModel(
     frontSpinner,
     beaconLights,
     beaconMaterial,
+    taillightMaterial: taillightMat,
     exhaustParticlesOrigin: exhaustOrigin,
     bladeMesh,
+    bladeRestY: bladeMesh.position.y,
   };
 }
