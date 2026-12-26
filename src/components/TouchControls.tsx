@@ -1,69 +1,40 @@
 import React, { useRef, useState } from 'react';
-import { Flame, RotateCcw, Wind } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Flame, RotateCcw, Wind } from 'lucide-react';
 import { TouchInputState } from '../game/FrostcrestEngine';
 import { LanguageCode, getFrostcrestStrings } from '../game/i18n';
 
 interface TouchControlsProps {
   language: LanguageCode;
+  nitroCharge: number;
+  nitroActive: boolean;
+  hyperTurboActive: boolean;
+  autoGas: boolean;
   onTouchInput: (input: Partial<TouchInputState>) => void;
 }
 
-const MAX_STICK_RADIUS = 38;
-
-export const TouchControls: React.FC<TouchControlsProps> = ({ language, onTouchInput }) => {
+export const TouchControls: React.FC<TouchControlsProps> = ({
+  language,
+  nitroCharge,
+  nitroActive,
+  hyperTurboActive,
+  autoGas,
+  onTouchInput,
+}) => {
   const s = getFrostcrestStrings(language);
-  const joystickRef = useRef<HTMLDivElement | null>(null);
-  const activePointerId = useRef<number | null>(null);
+  const leftHeld = useRef(false);
+  const rightHeld = useRef(false);
+  const [activeBtn, setActiveBtn] = useState<{
+    left: boolean;
+    right: boolean;
+    gas: boolean;
+    rev: boolean;
+    drift: boolean;
+    turbo: boolean;
+  }>({ left: false, right: false, gas: false, rev: false, drift: false, turbo: false });
 
-  const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const stickThrottleRef = useRef(0);
-  const stickReverseRef = useRef(0);
-  const pedalThrottleRef = useRef(0);
-  const pedalReverseRef = useRef(0);
-
-  const syncThrottleReverse = () => {
-    onTouchInput({
-      throttle: Math.max(stickThrottleRef.current, pedalThrottleRef.current),
-      reverse: Math.max(stickReverseRef.current, pedalReverseRef.current),
-    });
-  };
-
-  const updateJoystick = (clientX: number, clientY: number) => {
-    const el = joystickRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    let dx = clientX - cx;
-    let dy = clientY - cy;
-    const dist = Math.hypot(dx, dy);
-    if (dist > MAX_STICK_RADIUS) {
-      const scale = MAX_STICK_RADIUS / dist;
-      dx *= scale;
-      dy *= scale;
-    }
-
-    setKnobOffset({ x: dx, y: dy });
-
-    const normX = dx / MAX_STICK_RADIUS;
-    const normY = dy / MAX_STICK_RADIUS;
-    const steer = Math.abs(normX) < 0.08 ? 0 : Math.max(-1, Math.min(1, normX));
-
-    // Pushing joystick up/down also applies smooth throttle/reverse if desired
-    stickThrottleRef.current = normY < -0.25 ? Math.min(1, (-normY - 0.25) / 0.65) : 0;
-    stickReverseRef.current = normY > 0.35 ? Math.min(1, (normY - 0.35) / 0.55) : 0;
-
+  const syncSteer = () => {
+    const steer = (rightHeld.current ? 1 : 0) - (leftHeld.current ? 1 : 0);
     onTouchInput({ steer });
-    syncThrottleReverse();
-  };
-
-  const resetJoystick = () => {
-    activePointerId.current = null;
-    setKnobOffset({ x: 0, y: 0 });
-    stickThrottleRef.current = 0;
-    stickReverseRef.current = 0;
-    onTouchInput({ steer: 0 });
-    syncThrottleReverse();
   };
 
   return (
@@ -71,108 +42,187 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ language, onTouchI
       translate="no"
       className="notranslate flex lg:hidden [@media(pointer:coarse)]:flex absolute inset-x-0 bottom-0 z-20 pointer-events-none items-end justify-between px-3 pb-3 gap-2"
     >
-      {/* Bottom-Left: Virtual Analog Driving Joystick */}
-      <div
-        ref={joystickRef}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          activePointerId.current = e.pointerId;
-          e.currentTarget.setPointerCapture(e.pointerId);
-          updateJoystick(e.clientX, e.clientY);
-        }}
-        onPointerMove={(e) => {
-          if (activePointerId.current === e.pointerId) {
-            updateJoystick(e.clientX, e.clientY);
-          }
-        }}
-        onPointerUp={(e) => {
-          if (activePointerId.current === e.pointerId) resetJoystick();
-        }}
-        onPointerCancel={(e) => {
-          if (activePointerId.current === e.pointerId) resetJoystick();
-        }}
-        className="pointer-events-auto select-none touch-none relative w-28 h-28 rounded-full bg-[#09111d]/88 border-2 border-white/20 shadow-2xl flex items-center justify-center"
-      >
-        {/* Directional guide ticks */}
-        <div className="absolute inset-3 rounded-full border border-white/10 pointer-events-none" />
-        <div className="absolute top-2 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-sky-400/50 pointer-events-none" />
-        <div className="absolute bottom-2 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-slate-400/40 pointer-events-none" />
-        <div className="absolute left-2 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-sky-400/50 pointer-events-none" />
-        <div className="absolute right-2 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-sky-400/50 pointer-events-none" />
-
-        {/* Movable analog thumb stick */}
-        <div
-          className="w-12 h-12 rounded-full bg-sky-500/90 border-2 border-white/75 shadow-lg pointer-events-none flex items-center justify-center"
-          style={{
-            transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+      {/* Bottom-Left: Large Left (◀) & Right (▶) Steering Buttons */}
+      <div className="pointer-events-auto select-none touch-none flex items-center gap-2.5">
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            leftHeld.current = true;
+            setActiveBtn((prev) => ({ ...prev, left: true }));
+            syncSteer();
           }}
+          onPointerUp={() => {
+            leftHeld.current = false;
+            setActiveBtn((prev) => ({ ...prev, left: false }));
+            syncSteer();
+          }}
+          onPointerCancel={() => {
+            leftHeld.current = false;
+            setActiveBtn((prev) => ({ ...prev, left: false }));
+            syncSteer();
+          }}
+          className={`w-[74px] h-[74px] sm:w-20 sm:h-20 rounded-2xl border-2 flex items-center justify-center shadow-xl transition-colors ${
+            activeBtn.left
+              ? 'bg-sky-500 border-sky-300 text-slate-950'
+              : 'bg-[#09111d]/90 border-white/20 text-sky-300'
+          }`}
+          aria-label="Left"
         >
-          <div className="w-4 h-4 rounded-full bg-white/80" />
-        </div>
+          <ChevronLeft className="w-9 h-9 stroke-[2.75]" />
+        </button>
+
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            rightHeld.current = true;
+            setActiveBtn((prev) => ({ ...prev, right: true }));
+            syncSteer();
+          }}
+          onPointerUp={() => {
+            rightHeld.current = false;
+            setActiveBtn((prev) => ({ ...prev, right: false }));
+            syncSteer();
+          }}
+          onPointerCancel={() => {
+            rightHeld.current = false;
+            setActiveBtn((prev) => ({ ...prev, right: false }));
+            syncSteer();
+          }}
+          className={`w-[74px] h-[74px] sm:w-20 sm:h-20 rounded-2xl border-2 flex items-center justify-center shadow-xl transition-colors ${
+            activeBtn.right
+              ? 'bg-sky-500 border-sky-300 text-slate-950'
+              : 'bg-[#09111d]/90 border-white/20 text-sky-300'
+          }`}
+          aria-label="Right"
+        >
+          <ChevronRight className="w-9 h-9 stroke-[2.75]" />
+        </button>
       </div>
 
-      {/* Bottom-Right: Drift, Turbo, Reverse & Gas Pedals */}
-      <div className="pointer-events-auto select-none touch-none grid grid-cols-2 gap-1.5">
-        <button
-          type="button"
-          onPointerDown={() => onTouchInput({ drift: true })}
-          onPointerUp={() => onTouchInput({ drift: false })}
-          onPointerCancel={() => onTouchInput({ drift: false })}
-          className="h-11 px-3 rounded-xl bg-[#09111d]/92 border border-amber-400/40 text-amber-300 text-xs font-bold flex items-center justify-center gap-1 active:bg-amber-500/30"
-        >
-          <Wind className="w-3.5 h-3.5" />
-          <span>{s.driftBtn}</span>
-        </button>
+      {/* Bottom-Right: Drift + Turbo (with live fill bar) & Reverse + Large Gas */}
+      <div className="pointer-events-auto select-none touch-none flex flex-col items-end gap-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setActiveBtn((prev) => ({ ...prev, drift: true }));
+              onTouchInput({ drift: true });
+            }}
+            onPointerUp={() => {
+              setActiveBtn((prev) => ({ ...prev, drift: false }));
+              onTouchInput({ drift: false });
+            }}
+            onPointerCancel={() => {
+              setActiveBtn((prev) => ({ ...prev, drift: false }));
+              onTouchInput({ drift: false });
+            }}
+            className={`h-11 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1 shadow-lg ${
+              activeBtn.drift
+                ? 'bg-amber-500 border-amber-300 text-slate-950'
+                : 'bg-[#09111d]/90 border-amber-400/45 text-amber-300'
+            }`}
+          >
+            <Wind className="w-3.5 h-3.5" />
+            <span>{s.driftBtn}</span>
+          </button>
 
-        <button
-          type="button"
-          onPointerDown={() => onTouchInput({ nitro: true })}
-          onPointerUp={() => onTouchInput({ nitro: false })}
-          onPointerCancel={() => onTouchInput({ nitro: false })}
-          className="h-11 px-3 rounded-xl bg-[#09111d]/92 border border-sky-400/45 text-sky-300 text-xs font-bold flex items-center justify-center gap-1 active:bg-sky-500/30"
-        >
-          <Flame className="w-3.5 h-3.5" />
-          <span>{s.nitroBtn}</span>
-        </button>
+          {/* TURBO Button with Live Charge Bar */}
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setActiveBtn((prev) => ({ ...prev, turbo: true }));
+              onTouchInput({ nitro: true });
+            }}
+            onPointerUp={() => {
+              setActiveBtn((prev) => ({ ...prev, turbo: false }));
+              onTouchInput({ nitro: false });
+            }}
+            onPointerCancel={() => {
+              setActiveBtn((prev) => ({ ...prev, turbo: false }));
+              onTouchInput({ nitro: false });
+            }}
+            className={`relative overflow-hidden h-11 min-w-[104px] px-3.5 rounded-xl border-2 text-xs font-extrabold flex flex-col items-center justify-center shadow-lg ${
+              hyperTurboActive
+                ? 'bg-amber-500/35 border-amber-300 text-amber-100'
+                : nitroActive || activeBtn.turbo
+                  ? 'bg-sky-500/35 border-sky-300 text-white'
+                  : 'bg-[#09111d]/92 border-sky-400/50 text-sky-200'
+            }`}
+          >
+            <div
+              className={`absolute inset-y-0 left-0 transition-all duration-75 ${
+                hyperTurboActive ? 'bg-amber-400/45' : 'bg-sky-400/35'
+              }`}
+              style={{ width: `${nitroCharge}%` }}
+            />
+            <div className="relative z-10 flex items-center gap-1 leading-none">
+              <Flame className="w-3.5 h-3.5 text-amber-300" />
+              <span>{s.nitroBtn}</span>
+              <span className="font-mono-num text-[10px] opacity-90">{`${nitroCharge}%`}</span>
+            </div>
+          </button>
+        </div>
 
-        <button
-          type="button"
-          onPointerDown={() => {
-            pedalReverseRef.current = 1;
-            syncThrottleReverse();
-          }}
-          onPointerUp={() => {
-            pedalReverseRef.current = 0;
-            syncThrottleReverse();
-          }}
-          onPointerCancel={() => {
-            pedalReverseRef.current = 0;
-            syncThrottleReverse();
-          }}
-          className="h-12 px-3 rounded-xl bg-[#09111d]/92 border border-white/15 text-slate-200 text-xs font-bold flex items-center justify-center gap-1 active:bg-white/20"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>{s.reverseBtn}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setActiveBtn((prev) => ({ ...prev, rev: true }));
+              onTouchInput({ reverse: 1 });
+            }}
+            onPointerUp={() => {
+              setActiveBtn((prev) => ({ ...prev, rev: false }));
+              onTouchInput({ reverse: 0 });
+            }}
+            onPointerCancel={() => {
+              setActiveBtn((prev) => ({ ...prev, rev: false }));
+              onTouchInput({ reverse: 0 });
+            }}
+            className={`h-14 w-16 sm:w-20 rounded-2xl border-2 text-xs font-bold flex flex-col items-center justify-center gap-0.5 shadow-xl ${
+              activeBtn.rev
+                ? 'bg-rose-500 border-rose-300 text-white'
+                : 'bg-[#09111d]/90 border-white/20 text-slate-200'
+            }`}
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>{s.reverseBtn}</span>
+          </button>
 
-        <button
-          type="button"
-          onPointerDown={() => {
-            pedalThrottleRef.current = 1;
-            syncThrottleReverse();
-          }}
-          onPointerUp={() => {
-            pedalThrottleRef.current = 0;
-            syncThrottleReverse();
-          }}
-          onPointerCancel={() => {
-            pedalThrottleRef.current = 0;
-            syncThrottleReverse();
-          }}
-          className="h-12 px-4 rounded-xl bg-sky-500 text-slate-950 text-xs font-extrabold flex items-center justify-center active:bg-sky-400 shadow-lg"
-        >
-          <span>{s.gasBtn}</span>
-        </button>
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setActiveBtn((prev) => ({ ...prev, gas: true }));
+              onTouchInput({ throttle: 1 });
+            }}
+            onPointerUp={() => {
+              setActiveBtn((prev) => ({ ...prev, gas: false }));
+              onTouchInput({ throttle: 0 });
+            }}
+            onPointerCancel={() => {
+              setActiveBtn((prev) => ({ ...prev, gas: false }));
+              onTouchInput({ throttle: 0 });
+            }}
+            className={`h-16 w-24 sm:w-28 rounded-2xl border-2 text-sm font-display font-extrabold flex items-center justify-center shadow-xl ${
+              activeBtn.gas || autoGas
+                ? 'bg-sky-400 border-white text-slate-950'
+                : 'bg-sky-500 border-sky-300 text-slate-950'
+            }`}
+          >
+            <span>{s.gasBtn}</span>
+          </button>
+        </div>
       </div>
     </div>
   );

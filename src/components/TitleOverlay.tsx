@@ -1,28 +1,36 @@
 import React from 'react';
-import { Award, Play, Wrench } from 'lucide-react';
+import { Award, ChevronLeft, ChevronRight, Play, Settings, Volume2, VolumeX, Wrench } from 'lucide-react';
 import { LANGUAGES, LanguageCode, getFrostcrestStrings } from '../game/i18n';
-import { MODE_MAPS, ModeId, PlowHudSnapshot } from '../game/types';
+import { MAX_LEVEL, MODE_MAPS, ModeId, PlowHudSnapshot } from '../game/types';
 
 interface TitleOverlayProps {
   hud: PlowHudSnapshot;
   onSelectLanguage: (lang: LanguageCode) => void;
   onSelectMode: (modeId: ModeId) => void;
+  onSelectLevel: (level: number) => void;
   onStartShift: () => void;
   onOpenGarage: () => void;
+  onOpenSettings: () => void;
+  onToggleMute: () => void;
 }
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   hud,
   onSelectLanguage,
   onSelectMode,
+  onSelectLevel,
   onStartShift,
   onOpenGarage,
+  onOpenSettings,
+  onToggleMute,
 }) => {
   const s = getFrostcrestStrings(hud.language);
+  const unlockedMax = hud.save.unlockedLevels?.[hud.modeId] ?? hud.unlockedLevel ?? 1;
+  const selectedLevel = hud.save.selectedLevels?.[hud.modeId] ?? hud.level ?? 1;
 
   return (
     <div translate="no" className="notranslate absolute inset-0 z-20 pointer-events-none flex flex-col justify-between p-2.5 sm:p-6">
-      {/* Top Bar: Brand + Coins + Language Selector */}
+      {/* Top Bar: Brand + Coins + Language Selector + Mute + Settings */}
       <div className="flex flex-wrap items-start justify-between gap-2 pointer-events-auto">
         <div className="bg-[#09111d]/92 border border-white/12 rounded-xl px-3 py-2 sm:px-4 sm:py-3 shadow-2xl max-w-xl">
           <h1 className="font-display text-lg sm:text-3xl font-bold tracking-wider text-white">
@@ -75,10 +83,32 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={onToggleMute}
+            className="p-2 sm:p-2.5 rounded-xl bg-[#09111d]/92 border border-white/12 text-slate-200 hover:bg-slate-800 transition-colors shadow-xl"
+            title={s.soundLabel}
+          >
+            {hud.muted ? (
+              <VolumeX key="title-muted" className="w-4 h-4 text-rose-400" />
+            ) : (
+              <Volume2 key="title-unmuted" className="w-4 h-4 text-sky-300" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="p-2 sm:p-2.5 rounded-xl bg-[#09111d]/92 border border-white/12 text-slate-200 hover:bg-slate-800 transition-colors shadow-xl"
+            title={s.settingsBtn}
+          >
+            <Settings className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
-      {/* Bottom Dock: 6 Clearing Modes & Action Buttons */}
+      {/* Bottom Dock: 6 Clearing Modes, Level Selector (1..100) & Action Buttons */}
       <div className="pointer-events-auto flex flex-col gap-2 sm:gap-3 max-w-5xl w-full mx-auto">
         <div className="bg-[#09111d]/92 border border-white/12 rounded-2xl p-2.5 sm:p-4 shadow-2xl">
           <div className="flex items-center justify-between gap-2 mb-2">
@@ -93,6 +123,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             {MODE_MAPS.map((mode) => {
               const active = hud.modeId === mode.id;
               const info = s.modes[mode.id];
+              const modeUnlocked = hud.save.unlockedLevels?.[mode.id] ?? 1;
               return (
                 <button
                   key={`mode-${mode.id}`}
@@ -110,7 +141,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       style={{ backgroundColor: mode.surfaceHex }}
                     />
                     <span className="font-mono-num text-[10px] sm:text-[11px] font-bold text-amber-300">
-                      {`${mode.payoutMult.toFixed(2).replace(/\.00$/, '')}x`}
+                      {`${modeUnlocked}/${MAX_LEVEL}`}
                     </span>
                   </div>
                   <div className="text-[11px] sm:text-xs font-bold text-white truncate">
@@ -124,14 +155,64 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             })}
           </div>
 
-          <div className="mt-2.5 sm:mt-3.5 flex flex-row items-center gap-2">
+          {/* Level Selector Row (1 .. unlockedMax) */}
+          <div className="mt-2 sm:mt-2.5 bg-slate-900/85 border border-white/10 rounded-xl px-2.5 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[11px] sm:text-xs font-semibold text-sky-300 uppercase tracking-wider">
+                <span>{s.levelSelectHeading}</span>
+              </span>
+              <span className="font-mono-num text-[11px] sm:text-xs text-slate-400">
+                <span>{s.unlockedMaxLabel(unlockedMax, MAX_LEVEL)}</span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={selectedLevel <= 1}
+                onClick={() => onSelectLevel(Math.max(1, selectedLevel - 1))}
+                className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-white border border-white/10 flex items-center justify-center transition-colors"
+                aria-label="Previous Level"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <div className="min-w-[104px] text-center font-mono-num text-xs sm:text-sm font-bold text-white bg-slate-950/90 border border-sky-400/35 rounded-lg px-2.5 py-1.5">
+                <span>{s.levelShort(selectedLevel, MAX_LEVEL)}</span>
+              </div>
+
+              <button
+                type="button"
+                disabled={selectedLevel >= unlockedMax}
+                onClick={() => onSelectLevel(Math.min(unlockedMax, selectedLevel + 1))}
+                className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-white border border-white/10 flex items-center justify-center transition-colors"
+                aria-label="Next Level"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+
+              <div key="jump-latest-slot">
+                {selectedLevel < unlockedMax ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectLevel(unlockedMax)}
+                    className="px-2 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/45 text-[11px] font-bold text-sky-200 transition-colors"
+                  >
+                    <span>{`${unlockedMax}`}</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-2.5 sm:mt-3 flex flex-row items-center gap-2">
             <button
               type="button"
               onClick={onStartShift}
               className="flex-1 inline-flex items-center justify-center gap-2 bg-sky-500 hover:bg-sky-400 active:bg-sky-600 text-slate-950 font-display font-bold text-sm sm:text-lg py-2.5 sm:py-3 px-4 sm:px-6 rounded-xl shadow-lg transition-colors"
             >
               <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current" />
-              <span>{s.startShiftBtn}</span>
+              <span>{`${s.startShiftBtn} · ${s.levelShort(selectedLevel, MAX_LEVEL)}`}</span>
             </button>
             <button
               type="button"

@@ -1,6 +1,14 @@
 import { LanguageCode, detectDefaultLanguage } from './i18n';
 
 export type ModeId = 'snow' | 'mud' | 'sand' | 'water' | 'dust' | 'ice';
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type CameraMode = 'normal' | 'close' | 'wide';
+
+export interface GameSettings {
+  graphicsQuality: GraphicsQuality;
+  cameraMode: CameraMode;
+  autoGas: boolean;
+}
 
 export type VehicleArchetype =
   | 'quad'
@@ -105,9 +113,9 @@ export const MODE_MAPS: ModeMapSpec[] = [
     skyHex: '#b8d8f0',
     fogHex: '#c6dff2',
     baseGroundHex: '#dde9f5',
-    roadHex: '#2f3a48',
-    surfaceHex: '#f8fafc',
-    surfaceDeepHex: '#dbeafe',
+    roadHex: '#2c3644',
+    surfaceHex: '#f5f8ff',
+    surfaceDeepHex: '#e2ecff',
     particleHex: '#ffffff',
     friction: 0.94,
     thicknessMult: 1.0,
@@ -118,12 +126,12 @@ export const MODE_MAPS: ModeMapSpec[] = [
     skyHex: '#8fa399',
     fogHex: '#9baea2',
     baseGroundHex: '#4b5a3a',
-    roadHex: '#37332d',
-    surfaceHex: '#6b4423',
-    surfaceDeepHex: '#452812',
-    particleHex: '#7c4d28',
-    friction: 0.84,
-    thicknessMult: 1.22,
+    roadHex: '#34302b',
+    surfaceHex: '#5c3c24',
+    surfaceDeepHex: '#452b18',
+    particleHex: '#734b2d',
+    friction: 0.76,
+    thicknessMult: 1.24,
   },
   {
     id: 'sand',
@@ -131,12 +139,12 @@ export const MODE_MAPS: ModeMapSpec[] = [
     skyHex: '#f4c287',
     fogHex: '#edc18b',
     baseGroundHex: '#d49d54',
-    roadHex: '#3b3530',
-    surfaceHex: '#f3c677',
-    surfaceDeepHex: '#cf9237',
-    particleHex: '#fde68a',
-    friction: 0.9,
-    thicknessMult: 1.18,
+    roadHex: '#38332e',
+    surfaceHex: '#e6c27a',
+    surfaceDeepHex: '#d1a85c',
+    particleHex: '#f3d999',
+    friction: 0.89,
+    thicknessMult: 1.14,
   },
   {
     id: 'water',
@@ -144,12 +152,12 @@ export const MODE_MAPS: ModeMapSpec[] = [
     skyHex: '#82b9d9',
     fogHex: '#94c3dd',
     baseGroundHex: '#4c5d6b',
-    roadHex: '#232e3b',
-    surfaceHex: '#38bdf8',
-    surfaceDeepHex: '#0284c7',
+    roadHex: '#212b37',
+    surfaceHex: '#2b9cff',
+    surfaceDeepHex: '#1582e6',
     particleHex: '#bae6fd',
-    friction: 0.87,
-    thicknessMult: 1.14,
+    friction: 0.86,
+    thicknessMult: 1.1,
   },
   {
     id: 'dust',
@@ -159,10 +167,10 @@ export const MODE_MAPS: ModeMapSpec[] = [
     baseGroundHex: '#884c35',
     roadHex: '#2a2321',
     surfaceHex: '#c56b45',
-    surfaceDeepHex: '#8f4328',
+    surfaceDeepHex: '#a35130',
     particleHex: '#e79873',
-    friction: 0.92,
-    thicknessMult: 1.32,
+    friction: 0.91,
+    thicknessMult: 1.26,
   },
   {
     id: 'ice',
@@ -171,13 +179,87 @@ export const MODE_MAPS: ModeMapSpec[] = [
     fogHex: '#8bb0d8',
     baseGroundHex: '#b4d0e9',
     roadHex: '#1c2633',
-    surfaceHex: '#a5f3fc',
-    surfaceDeepHex: '#0ea5e9',
+    surfaceHex: '#99ecff',
+    surfaceDeepHex: '#5fd4f5',
     particleHex: '#cffafe',
     friction: 0.77,
-    thicknessMult: 1.45,
+    thicknessMult: 1.36,
   },
 ];
+
+export const MAX_LEVEL = 100;
+
+export interface LevelConfig {
+  level: number;
+  seed: number;
+  arenaHalf: number;
+  roadHalfWidth: number;
+  hasRingRoad: boolean;
+  ringOffset: number;
+  ringHalfWidth: number;
+  plazaHalf: number;
+  spawnZ: number;
+  moundCount: number;
+  megaMoundCount: number;
+  parkedCarCount: number;
+  barrierCount: number;
+  chokeTreeCount: number;
+  timeLimitSec: number;
+  completionReward: number;
+}
+
+export function createSeededRng(seed: number): () => number {
+  let t = seed >>> 0;
+  return () => {
+    t += 0x6d2b79f5;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function getLevelConfig(mode: ModeMapSpec, rawLevel: number): LevelConfig {
+  const level = Math.max(1, Math.min(MAX_LEVEL, Math.floor(rawLevel || 1)));
+  const modeIndex = MODE_MAPS.findIndex((m) => m.id === mode.id) + 1;
+  const seed = modeIndex * 104729 + level * 7919 + 17;
+
+  const t = (level - 1) / (MAX_LEVEL - 1);
+  // Grows smoothly from compact 20m half-extent (40x40) at Lv1 to wide 52m half-extent (104x104) at Lv100
+  const arenaHalf = Math.round(20 + t * 32);
+  const roadHalfWidth = Number((6.6 - t * 1.0).toFixed(2));
+  const hasRingRoad = level >= 25;
+  const ringOffset = hasRingRoad ? Math.round(arenaHalf * 0.78) : 0;
+  const ringHalfWidth = hasRingRoad ? Number((4.6 - t * 0.4).toFixed(2)) : 0;
+  const plazaHalf = Math.round(9.0 + t * 3.5);
+  const spawnZ = Math.min(arenaHalf - 5.5, Math.max(7.5, Math.round(arenaHalf * 0.36)));
+
+  const moundCount = 5 + Math.floor(level * 0.23); // 5..28 mounds
+  const megaMoundCount = level < 20 ? 1 : level < 50 ? 2 : level < 85 ? 3 : 4;
+  const parkedCarCount = level <= 1 ? 0 : Math.min(14, Math.floor((level + 3) / 7) + 1);
+  const barrierCount = Math.min(14, 2 + Math.floor(level / 8));
+  const chokeTreeCount = Math.min(10, Math.floor(level / 10));
+  const timeLimitSec = Math.round(68 + t * 82);
+  const completionReward = Math.round((180 + level * 52) * mode.payoutMult);
+
+  return {
+    level,
+    seed,
+    arenaHalf,
+    roadHalfWidth,
+    hasRingRoad,
+    ringOffset,
+    ringHalfWidth,
+    plazaHalf,
+    spawnZ,
+    moundCount,
+    megaMoundCount,
+    parkedCarCount,
+    barrierCount,
+    chokeTreeCount,
+    timeLimitSec,
+    completionReward,
+  };
+}
 
 export interface PaintFinish {
   id: string;
@@ -307,6 +389,8 @@ export interface PersistentSave {
   bestClearedPct: number;
   roundsCompleted: number;
   selectedMode: ModeId;
+  unlockedLevels: Record<ModeId, number>;
+  selectedLevels: Record<ModeId, number>;
   selectedVehicle: VehicleId;
   unlockedVehicles: VehicleId[];
   selectedPaint: string;
@@ -316,12 +400,18 @@ export interface PersistentSave {
   unlockedMods: string[];
   muted: boolean;
   bestCombo: number;
+  settings: GameSettings;
 }
 
 export interface PlowHudSnapshot {
   language: LanguageCode;
   gameState: GameState;
   modeId: ModeId;
+  level: number;
+  maxLevel: number;
+  unlockedLevel: number;
+  levelCompleted: boolean;
+  levelReward: number;
   vehicleId: VehicleId;
   previewVehicleId: VehicleId | null;
   coins: number;
@@ -336,6 +426,10 @@ export interface PlowHudSnapshot {
   drifting: boolean;
   nitroCharge: number;
   nitroActive: boolean;
+  hyperTurboActive: boolean;
+  hyperTurboTimeLeft: number;
+  nearestTargetAngle: number | null;
+  nearestTargetDist: number | null;
   beaconActive: boolean;
   timeRemaining: number;
   stormWave: number;
@@ -343,10 +437,15 @@ export interface PlowHudSnapshot {
   activeMissions: MissionProgress[];
   bannerText: string | null;
   bannerTone: 'gold' | 'cyan' | 'emerald' | 'rose';
+  settings: GameSettings;
   save: PersistentSave;
 }
 
 const STORAGE_KEY = 'frostcrest_plow_save_v2';
+
+export function createDefaultLevels(): Record<ModeId, number> {
+  return { snow: 1, mud: 1, sand: 1, water: 1, dust: 1, ice: 1 };
+}
 
 export function createDefaultUpgrades(): Record<UpgradeKey, number> {
   return {
@@ -371,6 +470,14 @@ export function createDefaultUpgrades(): Record<UpgradeKey, number> {
   };
 }
 
+export function createDefaultSettings(): GameSettings {
+  return {
+    graphicsQuality: 'high',
+    cameraMode: 'normal',
+    autoGas: false,
+  };
+}
+
 export function createDefaultSave(): PersistentSave {
   return {
     language: detectDefaultLanguage(),
@@ -379,6 +486,8 @@ export function createDefaultSave(): PersistentSave {
     bestClearedPct: 0,
     roundsCompleted: 0,
     selectedMode: 'snow',
+    unlockedLevels: createDefaultLevels(),
+    selectedLevels: createDefaultLevels(),
     selectedVehicle: 'rig_quad',
     unlockedVehicles: ['rig_quad'],
     selectedPaint: 'primer_slate',
@@ -393,6 +502,7 @@ export function createDefaultSave(): PersistentSave {
     unlockedMods: ['blade:steel', 'beacon:amber', 'rimTrim:stock', 'exhaust:stock'],
     muted: false,
     bestCombo: 1,
+    settings: createDefaultSettings(),
   };
 }
 
@@ -421,6 +531,27 @@ export function loadSave(): PersistentSave {
       }
     }
 
+    const unlockedLevels = createDefaultLevels();
+    const selectedLevels = createDefaultLevels();
+    for (const m of validModes) {
+      const ul = parsed.unlockedLevels?.[m];
+      const sl = parsed.selectedLevels?.[m];
+      const clampedU = typeof ul === 'number' && Number.isFinite(ul) ? Math.max(1, Math.min(MAX_LEVEL, Math.floor(ul))) : 1;
+      unlockedLevels[m] = clampedU;
+      selectedLevels[m] =
+        typeof sl === 'number' && Number.isFinite(sl) ? Math.max(1, Math.min(clampedU, Math.floor(sl))) : clampedU;
+    }
+
+    const rawSet = parsed.settings;
+    const graphicsQuality: GraphicsQuality =
+      rawSet?.graphicsQuality === 'low' || rawSet?.graphicsQuality === 'medium' || rawSet?.graphicsQuality === 'high'
+        ? rawSet.graphicsQuality
+        : def.settings.graphicsQuality;
+    const cameraMode: CameraMode =
+      rawSet?.cameraMode === 'normal' || rawSet?.cameraMode === 'close' || rawSet?.cameraMode === 'wide'
+        ? rawSet.cameraMode
+        : def.settings.cameraMode;
+
     return {
       language: parsed.language ?? def.language,
       coins: typeof parsed.coins === 'number' ? parsed.coins : def.coins,
@@ -428,6 +559,8 @@ export function loadSave(): PersistentSave {
       bestClearedPct: typeof parsed.bestClearedPct === 'number' ? parsed.bestClearedPct : 0,
       roundsCompleted: typeof parsed.roundsCompleted === 'number' ? parsed.roundsCompleted : 0,
       selectedMode,
+      unlockedLevels,
+      selectedLevels,
       selectedVehicle,
       unlockedVehicles: Array.isArray(parsed.unlockedVehicles) && parsed.unlockedVehicles.length > 0
         ? (parsed.unlockedVehicles.filter((v) => validVehicles.includes(v)) as VehicleId[])
@@ -444,6 +577,11 @@ export function loadSave(): PersistentSave {
       unlockedMods: Array.isArray(parsed.unlockedMods) && parsed.unlockedMods.length > 0 ? parsed.unlockedMods : def.unlockedMods,
       muted: Boolean(parsed.muted),
       bestCombo: typeof parsed.bestCombo === 'number' ? parsed.bestCombo : 1,
+      settings: {
+        graphicsQuality,
+        cameraMode,
+        autoGas: Boolean(rawSet?.autoGas),
+      },
     };
   } catch {
     return createDefaultSave();

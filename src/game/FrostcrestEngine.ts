@@ -3,7 +3,10 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { FrostcrestAudio } from './audio';
 import { LanguageCode, getFrostcrestStrings } from './i18n';
 import {
+  GameSettings,
   GameState,
+  LevelConfig,
+  MAX_LEVEL,
   MODE_MAPS,
   MOD_CATALOG,
   MissionProgress,
@@ -17,11 +20,14 @@ import {
   VEHICLE_CATALOG,
   VehicleId,
   VehicleSpec,
+  createSeededRng,
+  getLevelConfig,
   getUpgradeCost,
   loadSave,
   writeSave,
 } from './types';
 import { BuiltRig, buildVehicleModel } from './vehicleModels';
+import { ObstacleBox, RoadRect, buildWorldEnvironment } from './worldBuilder';
 
 export interface TouchInputState {
   steer: number;
@@ -31,31 +37,12 @@ export interface TouchInputState {
   nitro: boolean;
 }
 
-interface SurfaceCell {
-  x: number;
-  z: number;
-  amount: number;
-  maxAmount: number;
-  rotY: number;
-  scaleJit: number;
-  seedOffset: number;
-}
-
 interface CollectibleMound {
   x: number;
   z: number;
   amount: number; // 0 .. 1
   radius: number;
   rotY: number;
-}
-
-interface ObstacleBox {
-  type: 'box' | 'circle';
-  x: number;
-  z: number;
-  halfW: number;
-  halfD: number;
-  radius: number;
 }
 
 interface SprayParticle {
@@ -68,12 +55,15 @@ interface SprayParticle {
   vz: number;
   life: number;
   maxLife: number;
+  isHyper: boolean;
 }
 
-const GRID_RES = 36;
-const ARENA_HALF = 36;
-const CELL_SIZE = (ARENA_HALF * 2) / GRID_RES;
-const MAX_PARTICLES = 180;
+const ALPHA_RES = 1024;
+const MASK_RES = 128;
+const MAX_MOUNDS = 36;
+const MAX_MEGA_MOUNDS = 6;
+const MAX_PARTICLES = 220;
+const MAX_WEATHER_FLAKES = 260;
 const RIG_WORLD_SCALE = 1.28;
 
 // Pre-allocated math helpers (zero per-frame GC allocations)
@@ -81,6 +71,8 @@ const _dummy = new THREE.Object3D();
 const _color = new THREE.Color();
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -98,26 +90,23 @@ function detectSoftwareWebGL(): boolean {
 }
 
 /**
- * Generates an organic sculpted mound geometry so snow/mud/sand/dust piles
- * look natural rather than boxy grid cubes.
+ * Smooth grounded dome geometry with base pinned at y = 0 (no jagged flicker or sinking).
  */
-function createOrganicPileGeometry(baseRadius: number, height: number, radialSegs = 10): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(baseRadius, radialSegs, 6, 0, Math.PI * 2, 0, Math.PI * 0.52);
+function createSmoothDomeGeometry(baseRadius: number, height: number, radialSegs = 18): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(baseRadius, radialSegs, 10, 0, Math.PI * 2, 0, Math.PI * 0.5);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    const ripple = 1 + 0.14 * Math.sin(x * 3.1 + z * 2.7);
-    pos.setXYZ(i, x * ripple, (y / baseRadius) * height * (0.9 + 0.15 * Math.cos(x * 4)), z * ripple);
+    const normY = Math.max(0, y / baseRadius);
+    const smoothY = Math.pow(normY, 0.85) * height;
+    pos.setXYZ(i, x, smoothY, z);
   }
   geo.computeVertexNormals();
   return geo;
 }
 
-/**
- * Procedural asphalt road texture with aggregate grain & subtle center line.
- */
 function createRoadCanvasTexture(roadHex: string, maxAniso: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256;
@@ -126,12 +115,10 @@ function createRoadCanvasTexture(roadHex: string, maxAniso: number): THREE.Canva
   ctx.fillStyle = roadHex;
   ctx.fillRect(0, 0, 256, 256);
 
-  // Fine asphalt gravel speckle
   for (let i = 0; i < 2400; i++) {
     const x = (i * 73) % 256;
     const y = (i * 139) % 256;
-    const lum = (i % 2 === 0) ? 'rgba(255,255,255,0.055)' : 'rgba(0,0,0,0.09)';
-    ctx.fillStyle = lum;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.08)';
     ctx.fillRect(x, y, 2, 2);
   }
 
@@ -139,14 +126,11 @@ function createRoadCanvasTexture(roadHex: string, maxAniso: number): THREE.Canva
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(8, 8);
+  tex.repeat.set(10, 10);
   tex.anisotropy = maxAniso;
   return tex;
 }
 
-/**
- * Procedural organic ground variation texture.
- */
 function createTerrainCanvasTexture(baseHex: string, accentHex: string, maxAniso: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256;
@@ -155,12 +139,12 @@ function createTerrainCanvasTexture(baseHex: string, accentHex: string, maxAniso
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, 256, 256);
 
-  ctx.globalAlpha = 0.14;
+  ctx.globalAlpha = 0.1;
   ctx.fillStyle = accentHex;
-  for (let i = 0; i < 42; i++) {
-    const x = (i * 61) % 256;
-    const y = (i * 97) % 256;
-    const r = 14 + (i % 24);
+  for (let i = 0; i < 28; i++) {
+    const x = (i * 67) % 256;
+    const y = (i * 101) % 256;
+    const r = 18 + (i % 26);
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
@@ -171,9 +155,33 @@ function createTerrainCanvasTexture(baseHex: string, accentHex: string, maxAniso
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(14, 14);
+  tex.repeat.set(16, 16);
   tex.anisotropy = maxAniso;
   return tex;
+}
+
+function pointToSegmentDistSq(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const abLenSq = abx * abx + abz * abz;
+  if (abLenSq <= 0.000001) {
+    const dx = px - ax;
+    const dz = pz - az;
+    return dx * dx + dz * dz;
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / abLenSq));
+  const cx = ax + t * abx;
+  const cz = az + t * abz;
+  const dx = px - cx;
+  const dz = pz - cz;
+  return dx * dx + dz * dz;
 }
 
 export class FrostcrestEngine {
@@ -203,22 +211,40 @@ export class FrostcrestEngine {
   private dirLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private worldGroup = new THREE.Group();
-  private groundMesh!: THREE.Mesh;
-  private surfaceMesh!: THREE.InstancedMesh;
+  private surfaceCoverMesh!: THREE.Mesh;
+  private alphaCanvas!: HTMLCanvasElement;
+  private alphaCtx!: CanvasRenderingContext2D;
+  private alphaMapTex!: THREE.CanvasTexture;
+  private maskGrid = new Uint8Array(MASK_RES * MASK_RES);
+  private roadRects: RoadRect[] = [];
+
   private moundMesh!: THREE.InstancedMesh;
+  private megaMoundMesh!: THREE.InstancedMesh;
+  private megaRingMesh!: THREE.InstancedMesh;
   private particleMesh!: THREE.InstancedMesh;
+  private weatherPoints!: THREE.Points;
+  private weatherPositions = new Float32Array(MAX_WEATHER_FLAKES * 3);
+  private weatherSpeeds = new Float32Array(MAX_WEATHER_FLAKES);
   private envTexture: THREE.Texture | null = null;
   private roadTex: THREE.CanvasTexture | null = null;
   private groundTex: THREE.CanvasTexture | null = null;
 
-  // World Collision Obstacles
+  // Level & Obstacles
+  private levelCfg!: LevelConfig;
+  private arenaHalf = 20;
   private obstacles: ObstacleBox[] = [];
+  private levelCompleted = false;
+  private levelReward = 0;
 
   // Player Rig
   private rigHolder = new THREE.Group();
   private activeRig: BuiltRig | null = null;
   private posX = 0;
-  private posZ = 10;
+  private posZ = 8;
+  private prevPosX = 0;
+  private prevPosZ = 8;
+  private prevBx = 0;
+  private prevBz = 5.5;
   private heading = 0;
   private velX = 0;
   private velZ = 0;
@@ -234,8 +260,8 @@ export class FrostcrestEngine {
   private touchInput: TouchInputState = { steer: 0, throttle: 0, reverse: 0, drift: false, nitro: false };
 
   // Gameplay State
-  private cells: SurfaceCell[] = [];
   private mounds: CollectibleMound[] = [];
+  private megaMounds: CollectibleMound[] = [];
   private activeCellCount = 0;
   private clearedCells = 0;
   private moundsClearedCount = 0;
@@ -243,13 +269,15 @@ export class FrostcrestEngine {
   private driftCoinsEarned = 0;
   private combo = 1;
   private comboTimer = 0;
+  private comboStepAccum = 0;
   private isDrifting = false;
   private nitroCharge = 100;
   private nitroActive = false;
+  private hyperTurboTimer = 0;
   private beaconActive = true;
-  private timeRemaining = 95;
-  private stormWave = 1;
+  private timeRemaining = 70;
   private activeMissions: MissionProgress[] = [];
+
   private particlePool: SprayParticle[] = Array.from({ length: MAX_PARTICLES }, () => ({
     active: false,
     x: 0,
@@ -260,18 +288,24 @@ export class FrostcrestEngine {
     vz: 0,
     life: 0,
     maxLife: 0.55,
+    isHyper: false,
   }));
   private particleCursor = 0;
   private lastParticleCount = 0;
   private tireSprayAccum = 0;
+  private hyperTrailAccum = 0;
 
   private bannerText: string | null = null;
   private bannerTone: 'gold' | 'cyan' | 'emerald' | 'rose' = 'gold';
   private bannerTimer = 0;
 
-  // Camera smooth state
-  private camPos = new THREE.Vector3(17, 21, 27);
-  private camTarget = new THREE.Vector3(0, 0, 10);
+  // Camera smooth state & screen shake
+  private camPos = new THREE.Vector3(18, 22, 29);
+  private camTarget = new THREE.Vector3(0, 0, 8);
+  private currentFov = 38;
+  private shakeIntensity = 0;
+  private nearestTargetAngle: number | null = null;
+  private nearestTargetDist: number | null = null;
 
   constructor(
     container: HTMLElement,
@@ -288,7 +322,7 @@ export class FrostcrestEngine {
     const w = Math.max(320, container.clientWidth);
     const h = Math.max(240, container.clientHeight);
 
-    this.camera = new THREE.PerspectiveCamera(38, w / h, 0.5, 220);
+    this.camera = new THREE.PerspectiveCamera(38, w / h, 0.5, 280);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camTarget);
 
@@ -299,17 +333,14 @@ export class FrostcrestEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(w, h);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(w, h);
     this.renderer.domElement.className = 'block w-full h-full';
 
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
     this.container.appendChild(this.renderer.domElement);
 
-    // Studio Environment Reflection for metallic vehicles & water/ice
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = this.envTexture;
@@ -320,7 +351,9 @@ export class FrostcrestEngine {
     this.rigHolder.rotation.order = 'YXZ';
     this.scene.add(this.rigHolder);
 
-    this.buildSurfaceInstancedMeshes();
+    this.buildSurfaceSystems();
+    this.buildWeatherSystem();
+    this.applyGraphicsSettings();
     this.rebuildWorldForMode(this.getModeSpec());
     this.rebuildPlayerRig();
     this.resetMissions();
@@ -354,17 +387,17 @@ export class FrostcrestEngine {
     this.scene.add(this.hemiLight);
 
     this.dirLight = new THREE.DirectionalLight('#fff5e0', 1.45);
-    this.dirLight.position.set(24, 38, 18);
+    this.dirLight.position.set(28, 44, 22);
     this.dirLight.castShadow = !this.isSoftwareGl;
     this.dirLight.shadow.mapSize.width = 1024;
     this.dirLight.shadow.mapSize.height = 1024;
-    const d = 44;
+    const d = 48;
     this.dirLight.shadow.camera.left = -d;
     this.dirLight.shadow.camera.right = d;
     this.dirLight.shadow.camera.top = d;
     this.dirLight.shadow.camera.bottom = -d;
     this.dirLight.shadow.camera.near = 2;
-    this.dirLight.shadow.camera.far = 110;
+    this.dirLight.shadow.camera.far = 140;
     this.dirLight.shadow.bias = -0.0005;
     this.dirLight.shadow.normalBias = 0.02;
     this.scene.add(this.dirLight);
@@ -374,37 +407,109 @@ export class FrostcrestEngine {
     this.scene.add(rimLight);
   }
 
-  private buildSurfaceInstancedMeshes() {
-    // Organic domed snow/mud/sand/dust piles
-    const pileGeo = createOrganicPileGeometry(CELL_SIZE * 0.66, 0.52, 9);
-    const pileMat = new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      roughness: 0.76,
-      metalness: 0.05,
-    });
-    this.surfaceMesh = new THREE.InstancedMesh(pileGeo, pileMat, GRID_RES * GRID_RES);
-    this.surfaceMesh.frustumCulled = false;
-    this.surfaceMesh.receiveShadow = true;
-    this.scene.add(this.surfaceMesh);
+  private applyGraphicsSettings() {
+    const q = this.save.settings.graphicsQuality;
+    if (this.isSoftwareGl) {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = false;
+      this.dirLight.castShadow = false;
+    } else if (q === 'low') {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = false;
+      this.dirLight.castShadow = false;
+    } else if (q === 'medium') {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.renderer.shadowMap.enabled = true;
+      this.dirLight.castShadow = true;
+    } else {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.renderer.shadowMap.enabled = true;
+      this.dirLight.castShadow = true;
+    }
 
-    // Large collectible deep mounds (snowbanks, dust heaps, mud drifts)
-    const moundGeo = createOrganicPileGeometry(1.45, 1.38, 14);
+    const flakeRatio = q === 'low' ? 0.35 : q === 'medium' ? 0.65 : 1.0;
+    if (this.weatherPoints) {
+      this.weatherPoints.geometry.setDrawRange(0, Math.round(MAX_WEATHER_FLAKES * flakeRatio));
+    }
+  }
+
+  private buildSurfaceSystems() {
+    // 1. High-Res Dynamic alphaMap Surface Blanket (Zero Grid Boxes, Zero Patterns, Zero Z-Fighting)
+    this.alphaCanvas = document.createElement('canvas');
+    this.alphaCanvas.width = ALPHA_RES;
+    this.alphaCanvas.height = ALPHA_RES;
+    this.alphaCtx = this.alphaCanvas.getContext('2d')!;
+
+    this.alphaMapTex = new THREE.CanvasTexture(this.alphaCanvas);
+    this.alphaMapTex.minFilter = THREE.LinearFilter;
+    this.alphaMapTex.magFilter = THREE.LinearFilter;
+    this.alphaMapTex.generateMipmaps = false;
+
+    const coverGeo = new THREE.PlaneGeometry(1, 1);
+    coverGeo.rotateX(-Math.PI / 2);
+    const coverMat = new THREE.MeshStandardMaterial({
+      color: '#f5f8ff',
+      alphaMap: this.alphaMapTex,
+      transparent: true,
+      opacity: 1,
+      alphaTest: 0.02,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      roughness: 0.72,
+      metalness: 0.02,
+    });
+    this.surfaceCoverMesh = new THREE.Mesh(coverGeo, coverMat);
+    this.surfaceCoverMesh.position.set(0, 0.08, 0);
+    this.surfaceCoverMesh.receiveShadow = true;
+    this.surfaceCoverMesh.renderOrder = 2;
+    this.scene.add(this.surfaceCoverMesh);
+
+    // 2. Smooth Grounded 3D Heap Mounds (sit flush on surface without jitter)
+    const moundGeo = createSmoothDomeGeometry(1.42, 1.32, 18);
     const moundMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      roughness: 0.64,
-      metalness: 0.08,
+      roughness: 0.65,
+      metalness: 0.06,
     });
-    this.moundMesh = new THREE.InstancedMesh(moundGeo, moundMat, 24);
+    this.moundMesh = new THREE.InstancedMesh(moundGeo, moundMat, MAX_MOUNDS);
     this.moundMesh.frustumCulled = false;
     this.moundMesh.castShadow = true;
     this.moundMesh.receiveShadow = true;
     this.scene.add(this.moundMesh);
 
-    const partGeo = new THREE.DodecahedronGeometry(0.22, 0);
+    // 3. Rare Glowing Mega Mounds (Parlayan Büyük Mega Yığınlar)
+    const megaGeo = createSmoothDomeGeometry(2.1, 2.2, 20);
+    const megaMat = new THREE.MeshStandardMaterial({
+      color: '#fef08a',
+      emissive: '#f59e0b',
+      emissiveIntensity: 0.85,
+      roughness: 0.28,
+      metalness: 0.25,
+    });
+    this.megaMoundMesh = new THREE.InstancedMesh(megaGeo, megaMat, MAX_MEGA_MOUNDS);
+    this.megaMoundMesh.frustumCulled = false;
+    this.megaMoundMesh.castShadow = true;
+    this.scene.add(this.megaMoundMesh);
+
+    const ringGeo = new THREE.TorusGeometry(2.2, 0.11, 8, 24);
+    ringGeo.rotateX(Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: '#fde047',
+      transparent: true,
+      opacity: 0.78,
+    });
+    this.megaRingMesh = new THREE.InstancedMesh(ringGeo, ringMat, MAX_MEGA_MOUNDS);
+    this.megaRingMesh.frustumCulled = false;
+    this.scene.add(this.megaRingMesh);
+
+    // 4. Pooled Spray Particles
+    const partGeo = new THREE.DodecahedronGeometry(0.24, 0);
     const partMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      roughness: 0.5,
-      metalness: 0.1,
+      roughness: 0.45,
+      metalness: 0.15,
     });
     this.particleMesh = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES);
     this.particleMesh.count = 0;
@@ -412,19 +517,51 @@ export class FrostcrestEngine {
     this.scene.add(this.particleMesh);
   }
 
+  private buildWeatherSystem() {
+    for (let i = 0; i < MAX_WEATHER_FLAKES; i++) {
+      this.weatherPositions[i * 3] = (Math.random() - 0.5) * 90;
+      this.weatherPositions[i * 3 + 1] = Math.random() * 24;
+      this.weatherPositions[i * 3 + 2] = (Math.random() - 0.5) * 90;
+      this.weatherSpeeds[i] = 2.8 + Math.random() * 2.6;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this.weatherPositions, 3));
+    const mat = new THREE.PointsMaterial({
+      color: '#ffffff',
+      size: 0.34,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    this.weatherPoints = new THREE.Points(geo, mat);
+    this.weatherPoints.frustumCulled = false;
+    this.scene.add(this.weatherPoints);
+  }
+
   private disposeGroup(grp: THREE.Group) {
+    const disposedMats = new Set<THREE.Material>();
     grp.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         const m = child as THREE.Mesh;
         m.geometry?.dispose();
-        if (Array.isArray(m.material)) {
-          m.material.forEach((mat) => mat.dispose());
-        } else {
-          m.material?.dispose();
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of mats) {
+          if (mat && !disposedMats.has(mat)) {
+            disposedMats.add(mat);
+            const std = mat as THREE.MeshStandardMaterial;
+            if (std.map && std.map !== this.roadTex && std.map !== this.groundTex) {
+              std.map.dispose();
+            }
+            mat.dispose();
+          }
         }
       }
     });
     grp.clear();
+  }
+
+  private getCurrentLevel(): number {
+    return this.save.selectedLevels[this.save.selectedMode] ?? 1;
   }
 
   private rebuildWorldForMode(mode: ModeMapSpec) {
@@ -433,271 +570,111 @@ export class FrostcrestEngine {
     this.groundTex?.dispose();
     this.obstacles = [];
 
+    this.levelCfg = getLevelConfig(mode, this.getCurrentLevel());
+    this.arenaHalf = this.levelCfg.arenaHalf;
+
+    // Update shadow camera span so full level stays crisp
+    const shadowHalf = Math.min(62, this.arenaHalf + 10);
+    this.dirLight.shadow.camera.left = -shadowHalf;
+    this.dirLight.shadow.camera.right = shadowHalf;
+    this.dirLight.shadow.camera.top = shadowHalf;
+    this.dirLight.shadow.camera.bottom = -shadowHalf;
+    this.dirLight.shadow.camera.updateProjectionMatrix();
+
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.roadTex = createRoadCanvasTexture(mode.roadHex, maxAniso);
     this.groundTex = createTerrainCanvasTexture(mode.baseGroundHex, mode.surfaceDeepHex, maxAniso);
 
     this.scene.background = new THREE.Color(mode.skyHex);
-    this.scene.fog = new THREE.FogExp2(mode.fogHex, 0.0085);
+    this.scene.fog = new THREE.FogExp2(mode.fogHex, 0.0068);
 
     this.hemiLight.color.set(mode.skyHex);
     this.hemiLight.groundColor.set(mode.baseGroundHex);
 
-    // Wide surrounding natural terrain (no floating void edges)
-    const terrainGeo = new THREE.PlaneGeometry(280, 280);
-    const terrainMat = new THREE.MeshStandardMaterial({
-      map: this.groundTex,
-      roughness: mode.id === 'water' || mode.id === 'ice' ? 0.36 : 0.9,
-      metalness: mode.id === 'water' ? 0.22 : 0.04,
-    });
-    this.groundMesh = new THREE.Mesh(terrainGeo, terrainMat);
-    this.groundMesh.rotation.x = -Math.PI / 2;
-    this.groundMesh.position.y = -0.04;
-    this.groundMesh.receiveShadow = true;
-    this.worldGroup.add(this.groundMesh);
-
-    // Paved asphalt cross-roads, Frostcrest plaza & dashed lane markings
-    const roadMat = new THREE.MeshStandardMaterial({
-      map: this.roadTex,
-      roughness: mode.id === 'water' ? 0.35 : 0.82,
-      metalness: mode.id === 'water' ? 0.25 : 0.06,
-    });
-    const plaza = new THREE.Mesh(new THREE.BoxGeometry(24, 0.04, 24), roadMat);
-    plaza.position.set(0, 0, 0);
-    plaza.receiveShadow = true;
-    this.worldGroup.add(plaza);
-
-    const roadNS = new THREE.Mesh(new THREE.BoxGeometry(14, 0.036, 76), roadMat);
-    roadNS.position.set(0, 0, 0);
-    roadNS.receiveShadow = true;
-    this.worldGroup.add(roadNS);
-
-    const roadEW = new THREE.Mesh(new THREE.BoxGeometry(76, 0.036, 14), roadMat);
-    roadEW.position.set(0, 0, 0);
-    roadEW.receiveShadow = true;
-    this.worldGroup.add(roadEW);
-
-    for (const zSide of [-28, 28]) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(64, 0.032, 9.5), roadMat);
-      strip.position.set(0, 0, zSide);
-      strip.receiveShadow = true;
-      this.worldGroup.add(strip);
-    }
-    for (const xSide of [-28, 28]) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(9.5, 0.032, 64), roadMat);
-      strip.position.set(xSide, 0, 0);
-      strip.receiveShadow = true;
-      this.worldGroup.add(strip);
+    // Update weather particle appearance per mode
+    const wMat = this.weatherPoints.material as THREE.PointsMaterial;
+    if (mode.id === 'snow' || mode.id === 'ice') {
+      wMat.color.set('#ffffff');
+      wMat.opacity = 0.82;
+      wMat.size = 0.36;
+    } else if (mode.id === 'sand' || mode.id === 'dust') {
+      wMat.color.set(mode.particleHex);
+      wMat.opacity = 0.45;
+      wMat.size = 0.28;
+    } else {
+      wMat.color.set('#bae6fd');
+      wMat.opacity = 0.34;
+      wMat.size = 0.22;
     }
 
-    // Road lane dashes (polygonOffset prevents z-fighting)
-    const stripeMat = new THREE.MeshStandardMaterial({
-      color: mode.id === 'snow' || mode.id === 'ice' ? '#fbbf24' : '#e2e8f0',
-      roughness: 0.7,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    for (let z = -34; z <= 34; z += 5) {
-      if (Math.abs(z) < 12) continue;
-      const d = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 2.2), stripeMat);
-      d.rotation.x = -Math.PI / 2;
-      d.position.set(0, 0.025, z);
-      this.worldGroup.add(d);
+    // Update clean flat cover material properties per mode (zero noise/pattern!)
+    const cMat = this.surfaceCoverMesh.material as THREE.MeshStandardMaterial;
+    cMat.color.set(mode.surfaceHex);
+    if (mode.id === 'water') {
+      cMat.opacity = 0.78;
+      cMat.roughness = 0.1;
+      cMat.metalness = 0.28;
+    } else if (mode.id === 'ice') {
+      cMat.opacity = 0.86;
+      cMat.roughness = 0.18;
+      cMat.metalness = 0.22;
+    } else if (mode.id === 'mud') {
+      cMat.opacity = 1.0;
+      cMat.roughness = 0.34;
+      cMat.metalness = 0.08;
+    } else if (mode.id === 'sand') {
+      cMat.opacity = 1.0;
+      cMat.roughness = 0.88;
+      cMat.metalness = 0.02;
+    } else {
+      cMat.opacity = 1.0;
+      cMat.roughness = 0.72;
+      cMat.metalness = 0.02;
     }
-    for (let x = -34; x <= 34; x += 5) {
-      if (Math.abs(x) < 12) continue;
-      const d = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.32), stripeMat);
-      d.rotation.x = -Math.PI / 2;
-      d.position.set(x, 0.025, 0);
-      this.worldGroup.add(d);
-    }
+    cMat.needsUpdate = true;
 
-    // Solid Cozy Village Cabins & Service Outposts (with real AABB colliders!)
-    const wallMat = new THREE.MeshStandardMaterial({ color: '#7c5c42', roughness: 0.85 });
-    const trimStoneMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.9 });
-    const roofColor = mode.id === 'snow' || mode.id === 'ice' ? '#f8fafc' : mode.id === 'sand' ? '#d97706' : '#334155';
-    const roofMat = new THREE.MeshStandardMaterial({ color: roofColor, roughness: 0.72 });
-    const windowMat = new THREE.MeshStandardMaterial({
-      color: '#fef08a',
-      emissive: '#fbbf24',
-      emissiveIntensity: 1.15,
-    });
+    const mMat = this.moundMesh.material as THREE.MeshStandardMaterial;
+    mMat.color.set(mode.surfaceHex);
+    mMat.transparent = mode.id === 'water' || mode.id === 'ice';
+    mMat.opacity = mode.id === 'water' ? 0.84 : mode.id === 'ice' ? 0.9 : 1.0;
+    mMat.roughness = mode.id === 'water' ? 0.12 : mode.id === 'mud' ? 0.36 : 0.72;
+    mMat.metalness = mode.id === 'water' ? 0.24 : 0.04;
+    mMat.needsUpdate = true;
 
-    const cabinSpots = [
-      [-17.5, -17.5],
-      [17.5, -17.5],
-      [-17.5, 17.5],
-      [17.5, 17.5],
-    ];
-    for (const [cx, cz] of cabinSpots) {
-      const cabin = new THREE.Group();
-      cabin.position.set(cx, 0, cz);
+    const built = buildWorldEnvironment(
+      mode,
+      this.levelCfg,
+      this.roadTex,
+      this.groundTex,
+      this.worldGroup,
+      this.obstacles
+    );
+    this.roadRects = built.roadRects;
 
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(6.1, 0.45, 5.3), trimStoneMat);
-      plinth.position.y = 0.22;
-      plinth.receiveShadow = true;
-      cabin.add(plinth);
-
-      const base = new THREE.Mesh(new THREE.BoxGeometry(5.6, 3.2, 4.8), wallMat);
-      base.position.y = 1.85;
-      base.castShadow = true;
-      base.receiveShadow = true;
-      cabin.add(base);
-
-      const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.75, 2.2, 0.75), trimStoneMat);
-      chimney.position.set(1.6, 4.3, -0.9);
-      chimney.castShadow = true;
-      cabin.add(chimney);
-
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(4.5, 2.4, 4), roofMat);
-      roof.position.y = 4.6;
-      roof.rotation.y = Math.PI / 4;
-      roof.castShadow = true;
-      cabin.add(roof);
-
-      for (const sideZ of [-2.42, 2.42]) {
-        const win = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.0, 0.14), windowMat);
-        win.position.set(0, 1.9, sideZ);
-        cabin.add(win);
-      }
-
-      this.worldGroup.add(cabin);
-      this.obstacles.push({
-        type: 'box',
-        x: cx,
-        z: cz,
-        halfW: 3.15,
-        halfD: 2.75,
-        radius: 3.4,
-      });
-    }
-
-    // Concrete Road Barriers & Wooden Bollards near plaza corners (solid obstacles)
-    const barrierMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.85 });
-    const hazardStripMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.5 });
-    const barrierSpots: [number, number, number][] = [
-      [-11.8, -11.8, 0.78],
-      [11.8, -11.8, -0.78],
-      [-11.8, 11.8, -0.78],
-      [11.8, 11.8, 0.78],
-      [-12.5, -22.5, 0],
-      [12.5, 22.5, 0],
-      [-22.5, 12.5, Math.PI / 2],
-      [22.5, -12.5, Math.PI / 2],
-    ];
-    for (const [bx, bz, rot] of barrierSpots) {
-      const barrier = new THREE.Group();
-      barrier.position.set(bx, 0, bz);
-      barrier.rotation.y = rot;
-      const block = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.85, 0.7), barrierMat);
-      block.position.y = 0.42;
-      block.castShadow = true;
-      block.receiveShadow = true;
-      barrier.add(block);
-      const top = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.14, 0.74), hazardStripMat);
-      top.position.y = 0.82;
-      barrier.add(top);
-      this.worldGroup.add(barrier);
-
-      this.obstacles.push({
-        type: 'circle',
-        x: bx,
-        z: bz,
-        halfW: 1.1,
-        halfD: 1.1,
-        radius: 1.15,
-      });
-    }
-
-    // Streetlight poles along main avenues (with solid collision bases)
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.4, metalness: 0.75 });
-    const lampGlowMat = new THREE.MeshStandardMaterial({
-      color: '#fef3c7',
-      emissive: '#fbbf24',
-      emissiveIntensity: 1.5,
-    });
-    const lampCoords: [number, number][] = [
-      [-8.2, -20],
-      [8.2, -20],
-      [-8.2, 20],
-      [8.2, 20],
-      [-20, -8.2],
-      [20, -8.2],
-      [-20, 8.2],
-      [20, 8.2],
-    ];
-    for (const [lx, lz] of lampCoords) {
-      const lamp = new THREE.Group();
-      lamp.position.set(lx, 0, lz);
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 4.4, 8), poleMat);
-      pole.position.y = 2.2;
-      pole.castShadow = true;
-      lamp.add(pole);
-      const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.18, 0.32), lampGlowMat);
-      bulb.position.set(lx > 0 ? -0.25 : 0.25, 4.35, 0);
-      lamp.add(bulb);
-      this.worldGroup.add(lamp);
-      this.obstacles.push({ type: 'circle', x: lx, z: lz, halfW: 0.35, halfD: 0.35, radius: 0.4 });
-    }
-
-    // Natural Outer Perimeter (Pines / Boulders / Mountains) with physical barrier radius
-    const propColor = mode.id === 'sand' || mode.id === 'dust' ? '#b45309' : mode.id === 'mud' ? '#3f6212' : '#1e4620';
-    const propMat = new THREE.MeshStandardMaterial({ color: propColor, roughness: 0.88 });
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.92 });
-    const mountainMat = new THREE.MeshStandardMaterial({
-      color: mode.id === 'snow' || mode.id === 'ice' ? '#cbd5e1' : mode.surfaceDeepHex,
-      roughness: 0.9,
-    });
-
-    for (let i = 0; i < 40; i++) {
-      const ang = (i / 40) * Math.PI * 2;
-      const dist = 41 + (i % 4) * 5.2;
-      const px = Math.cos(ang) * dist;
-      const pz = Math.sin(ang) * dist;
-      const scale = 0.85 + ((i * 19) % 10) * 0.04;
-
-      if (mode.id === 'sand' || mode.id === 'dust') {
-        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(2.1 * scale, 0), mountainMat);
-        rock.position.set(px, 1.0 * scale, pz);
-        rock.castShadow = true;
-        this.worldGroup.add(rock);
-      } else {
-        const tree = new THREE.Group();
-        tree.position.set(px, 0, pz);
-        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.28 * scale, 0.36 * scale, 1.6 * scale, 8), trunkMat);
-        trunk.position.y = 0.8 * scale;
-        tree.add(trunk);
-        const crown = new THREE.Mesh(new THREE.ConeGeometry(1.7 * scale, 4.2 * scale, 7), propMat);
-        crown.position.y = 3.2 * scale;
-        crown.castShadow = true;
-        tree.add(crown);
-        this.worldGroup.add(tree);
-      }
-    }
-
-    // Distant Horizon Ridge Peaks
-    for (let i = 0; i < 18; i++) {
-      const ang = (i / 18) * Math.PI * 2;
-      const mtn = new THREE.Mesh(new THREE.ConeGeometry(14 + (i % 3) * 5, 22 + (i % 4) * 6, 6), mountainMat);
-      mtn.position.set(Math.cos(ang) * 88, 10, Math.sin(ang) * 88);
-      this.worldGroup.add(mtn);
-    }
+    // Scale cover plane smoothly to [-arenaHalf, arenaHalf]
+    const span = this.arenaHalf * 2;
+    this.surfaceCoverMesh.scale.set(span, 1, span);
 
     this.populateSurfacePiles(mode);
   }
 
-  private isRoadOrPlaza(x: number, z: number): boolean {
-    const inPlaza = Math.abs(x) < 11.4 && Math.abs(z) < 11.4;
-    const onNS = Math.abs(x) < 6.8 && Math.abs(z) < 34.5;
-    const onEW = Math.abs(z) < 6.8 && Math.abs(x) < 34.5;
-    const onRingZ = Math.abs(Math.abs(z) - 28) < 4.5 && Math.abs(x) < 31.5;
-    const onRingX = Math.abs(Math.abs(x) - 28) < 4.5 && Math.abs(z) < 31.5;
-    return inPlaza || onNS || onEW || onRingZ || onRingX;
+  private worldToAlphaPx(wx: number): number {
+    return ((wx + this.arenaHalf) / (this.arenaHalf * 2)) * ALPHA_RES;
   }
 
-  private isInsideObstacle(x: number, z: number, pad = 1.1): boolean {
-    for (const obs of this.obstacles) {
+  private isOnRoadRects(x: number, z: number): boolean {
+    for (let i = 0; i < this.roadRects.length; i++) {
+      const r = this.roadRects[i];
+      if (x >= r.minX && x <= r.maxX && z >= r.minZ && z <= r.maxZ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isInsideObstacle(x: number, z: number, pad = 0.7): boolean {
+    for (let i = 0; i < this.obstacles.length; i++) {
+      const obs = this.obstacles[i];
       if (obs.type === 'box') {
         if (Math.abs(x - obs.x) < obs.halfW + pad && Math.abs(z - obs.z) < obs.halfD + pad) {
           return true;
@@ -711,87 +688,209 @@ export class FrostcrestEngine {
     return false;
   }
 
-  private populateSurfacePiles(mode: ModeMapSpec) {
-    this.cells = [];
-    this.mounds = [];
-    this.activeCellCount = 0;
-    this.clearedCells = 0;
-
-    for (let gx = 0; gx < GRID_RES; gx++) {
-      for (let gz = 0; gz < GRID_RES; gz++) {
-        const wx = -ARENA_HALF + (gx + 0.5) * CELL_SIZE;
-        const wz = -ARENA_HALF + (gz + 0.5) * CELL_SIZE;
-        if (!this.isRoadOrPlaza(wx, wz)) continue;
-        if (this.isInsideObstacle(wx, wz, 0.9)) continue;
-        if (Math.hypot(wx - 0, wz - 10) < 3.4) continue;
-
-        const waveDepth = (0.72 + Math.random() * 0.52) * mode.thicknessMult * (1 + (this.stormWave - 1) * 0.14);
-        this.cells.push({
-          x: wx,
-          z: wz,
-          amount: waveDepth,
-          maxAmount: waveDepth,
-          rotY: Math.random() * Math.PI * 2,
-          scaleJit: 0.9 + Math.random() * 0.25,
-          seedOffset: Math.random(),
-        });
-        this.activeCellCount += 1;
-      }
-    }
-
-    // Spawn 16 collectible deep snow / dust / mud mounds across roads & town corners
-    const moundSpots: [number, number][] = [
-      [-5.2, -5.2], [5.2, -5.2], [-5.2, 4.0], [5.2, 4.0],
-      [0, -24], [0, 24], [-24, 0], [24, 0],
-      [-28, -28], [28, -28], [-28, 28], [28, 28],
-      [-15, 28], [15, -28], [28, 15], [-28, -15],
-    ];
-    for (const [mx, mz] of moundSpots) {
-      if (this.isInsideObstacle(mx, mz, 1.3)) continue;
-      this.mounds.push({
-        x: mx,
-        z: mz,
-        amount: 1.0,
-        radius: 1.65,
-        rotY: Math.random() * Math.PI * 2,
-      });
-    }
-
-    this.syncSurfaceInstances();
-    this.syncMoundInstances();
+  private isOnCoverMask(x: number, z: number): boolean {
+    const span = this.arenaHalf * 2;
+    const gx = Math.floor(((x + this.arenaHalf) / span) * MASK_RES);
+    const gz = Math.floor(((z + this.arenaHalf) / span) * MASK_RES);
+    if (gx < 0 || gx >= MASK_RES || gz < 0 || gz >= MASK_RES) return false;
+    return this.maskGrid[gz * MASK_RES + gx] === 1;
   }
 
-  private syncSurfaceInstances() {
-    const mode = this.getModeSpec();
-    this.surfaceMesh.count = this.cells.length;
-    for (let i = 0; i < this.cells.length; i++) {
-      const c = this.cells[i];
-      if (c.amount <= 0.03) {
-        _dummy.position.set(c.x, -8, c.z);
-        _dummy.scale.set(0.001, 0.001, 0.001);
-        _dummy.updateMatrix();
-        this.surfaceMesh.setMatrixAt(i, _dummy.matrix);
-      } else {
-        const h = Math.max(0.16, c.amount * 0.92);
-        const xz = c.scaleJit * (0.72 + Math.min(0.45, c.amount * 0.35));
-        _dummy.position.set(c.x, 0.01, c.z);
-        _dummy.scale.set(xz, h, xz);
-        _dummy.rotation.set(0, c.rotY, 0);
-        _dummy.updateMatrix();
-        this.surfaceMesh.setMatrixAt(i, _dummy.matrix);
+  private populateSurfacePiles(mode: ModeMapSpec) {
+    const rng = createSeededRng(this.levelCfg.seed + 503);
+    const span = this.arenaHalf * 2;
+    const pxPerMeter = ALPHA_RES / span;
 
-        _color.set(c.seedOffset > 0.44 ? mode.surfaceHex : mode.surfaceDeepHex);
-        this.surfaceMesh.setColorAt(i, _color);
+    // 1. Paint crisp white road zones on alphaMap (black outside roads & under obstacles)
+    this.alphaCtx.fillStyle = '#000000';
+    this.alphaCtx.fillRect(0, 0, ALPHA_RES, ALPHA_RES);
+
+    this.alphaCtx.fillStyle = '#ffffff';
+    for (const r of this.roadRects) {
+      const x0 = this.worldToAlphaPx(r.minX);
+      const y0 = this.worldToAlphaPx(r.minZ);
+      const w = (r.maxX - r.minX) * pxPerMeter;
+      const h = (r.maxZ - r.minZ) * pxPerMeter;
+      this.alphaCtx.fillRect(x0, y0, w, h);
+    }
+
+    // Punch clean cutouts under obstacles so cover never clips inside cars/barriers/lamps
+    this.alphaCtx.fillStyle = '#000000';
+    for (const obs of this.obstacles) {
+      if (obs.type === 'box') {
+        const pad = 0.45;
+        const x0 = this.worldToAlphaPx(obs.x - obs.halfW - pad);
+        const y0 = this.worldToAlphaPx(obs.z - obs.halfD - pad);
+        const w = (obs.halfW + pad) * 2 * pxPerMeter;
+        const h = (obs.halfD + pad) * 2 * pxPerMeter;
+        this.alphaCtx.fillRect(x0, y0, w, h);
+      } else {
+        const cx = this.worldToAlphaPx(obs.x);
+        const cy = this.worldToAlphaPx(obs.z);
+        const rad = (obs.radius + 0.45) * pxPerMeter;
+        this.alphaCtx.beginPath();
+        this.alphaCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+        this.alphaCtx.fill();
       }
     }
-    this.surfaceMesh.instanceMatrix.needsUpdate = true;
-    if (this.surfaceMesh.instanceColor) {
-      this.surfaceMesh.instanceColor.needsUpdate = true;
+
+    // Small clean spawn apron right under rig start
+    const spX = this.worldToAlphaPx(0);
+    const spY = this.worldToAlphaPx(this.levelCfg.spawnZ);
+    this.alphaCtx.beginPath();
+    this.alphaCtx.arc(spX, spY, 1.9 * pxPerMeter, 0, Math.PI * 2);
+    this.alphaCtx.fill();
+
+    this.alphaMapTex.needsUpdate = true;
+
+    // 2. Sync lightweight 128x128 CPU coverage grid for O(1) % cleared & instant target lookup
+    this.maskGrid.fill(0);
+    this.activeCellCount = 0;
+    this.clearedCells = 0;
+    const cellStep = span / MASK_RES;
+    for (let gz = 0; gz < MASK_RES; gz++) {
+      const wz = -this.arenaHalf + (gz + 0.5) * cellStep;
+      for (let gx = 0; gx < MASK_RES; gx++) {
+        const wx = -this.arenaHalf + (gx + 0.5) * cellStep;
+        if (!this.isOnRoadRects(wx, wz)) continue;
+        if (this.isInsideObstacle(wx, wz, 0.5)) continue;
+        if (Math.hypot(wx, wz - this.levelCfg.spawnZ) < 1.9) continue;
+        this.maskGrid[gz * MASK_RES + gx] = 1;
+        this.activeCellCount++;
+      }
     }
+
+    // 3. Seeded Regular 3D Heap Mounds & Mega Mounds
+    this.mounds = [];
+    this.megaMounds = [];
+
+    const trySampleRoadSpot = (minClearFromSpawn: number, obstaclePad: number, minMoundSpacing: number): [number, number] | null => {
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const rect = this.roadRects[Math.floor(rng() * this.roadRects.length)];
+        const margin = 1.6;
+        if (rect.maxX - rect.minX <= margin * 2 || rect.maxZ - rect.minZ <= margin * 2) continue;
+        const rx = rect.minX + margin + rng() * (rect.maxX - rect.minX - margin * 2);
+        const rz = rect.minZ + margin + rng() * (rect.maxZ - rect.minZ - margin * 2);
+        if (Math.hypot(rx, rz - this.levelCfg.spawnZ) < minClearFromSpawn) continue;
+        if (this.isInsideObstacle(rx, rz, obstaclePad)) continue;
+
+        let tooClose = false;
+        for (const m of this.mounds) {
+          if (Math.hypot(rx - m.x, rz - m.z) < minMoundSpacing) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+        for (const mm of this.megaMounds) {
+          if (Math.hypot(rx - mm.x, rz - mm.z) < minMoundSpacing + 1.2) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (!tooClose) return [rx, rz];
+      }
+      return null;
+    };
+
+    for (let i = 0; i < Math.min(MAX_MEGA_MOUNDS, this.levelCfg.megaMoundCount); i++) {
+      const spot = trySampleRoadSpot(7.0, 2.2, 5.5);
+      if (spot) {
+        this.megaMounds.push({
+          x: spot[0],
+          z: spot[1],
+          amount: 1.0,
+          radius: 2.3,
+          rotY: rng() * Math.PI * 2,
+        });
+      }
+    }
+
+    for (let i = 0; i < Math.min(MAX_MOUNDS, this.levelCfg.moundCount); i++) {
+      const spot = trySampleRoadSpot(4.8, 1.5, 3.8);
+      if (spot) {
+        this.mounds.push({
+          x: spot[0],
+          z: spot[1],
+          amount: 1.0,
+          radius: 1.6,
+          rotY: rng() * Math.PI * 2,
+        });
+      }
+    }
+
+    this.prevPosX = 0;
+    this.prevPosZ = this.levelCfg.spawnZ;
+    this.prevBx = 0;
+    this.prevBz = this.levelCfg.spawnZ - 2.45;
+
+    this.syncMoundInstances();
+    this.syncMegaMoundInstances();
+    void mode;
+  }
+
+  private eraseBrushSegment(ax: number, az: number, bx: number, bz: number, radiusWorld: number): number {
+    const span = this.arenaHalf * 2;
+    const pxPerMeter = ALPHA_RES / span;
+    const axPx = this.worldToAlphaPx(ax);
+    const azPx = this.worldToAlphaPx(az);
+    const bxPx = this.worldToAlphaPx(bx);
+    const bzPx = this.worldToAlphaPx(bz);
+    const diamPx = radiusWorld * 2 * pxPerMeter;
+
+    // 1. Paint crisp smooth curved capsule stroke on dynamic alphaMap
+    this.alphaCtx.strokeStyle = '#000000';
+    this.alphaCtx.fillStyle = '#000000';
+    this.alphaCtx.lineWidth = diamPx;
+    this.alphaCtx.lineCap = 'round';
+    this.alphaCtx.lineJoin = 'round';
+
+    const distPxSq = (bxPx - axPx) * (bxPx - axPx) + (bzPx - azPx) * (bzPx - azPx);
+    if (distPxSq < 0.25) {
+      this.alphaCtx.beginPath();
+      this.alphaCtx.arc(bxPx, bzPx, diamPx * 0.5, 0, Math.PI * 2);
+      this.alphaCtx.fill();
+    } else {
+      this.alphaCtx.beginPath();
+      this.alphaCtx.moveTo(axPx, azPx);
+      this.alphaCtx.lineTo(bxPx, bzPx);
+      this.alphaCtx.stroke();
+    }
+
+    // 2. Fast local-AABB update on 128x128 coverage mask
+    const cellStep = span / MASK_RES;
+    const minX = Math.min(ax, bx) - radiusWorld;
+    const maxX = Math.max(ax, bx) + radiusWorld;
+    const minZ = Math.min(az, bz) - radiusWorld;
+    const maxZ = Math.max(az, bz) + radiusWorld;
+
+    const gx0 = Math.max(0, Math.floor(((minX + this.arenaHalf) / span) * MASK_RES));
+    const gx1 = Math.min(MASK_RES - 1, Math.floor(((maxX + this.arenaHalf) / span) * MASK_RES));
+    const gz0 = Math.max(0, Math.floor(((minZ + this.arenaHalf) / span) * MASK_RES));
+    const gz1 = Math.min(MASK_RES - 1, Math.floor(((maxZ + this.arenaHalf) / span) * MASK_RES));
+
+    const radSq = radiusWorld * radiusWorld;
+    let newlyCleared = 0;
+
+    for (let gz = gz0; gz <= gz1; gz++) {
+      const wz = -this.arenaHalf + (gz + 0.5) * cellStep;
+      const rowOffset = gz * MASK_RES;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const idx = rowOffset + gx;
+        if (this.maskGrid[idx] !== 1) continue;
+        const wx = -this.arenaHalf + (gx + 0.5) * cellStep;
+        if (pointToSegmentDistSq(wx, wz, ax, az, bx, bz) <= radSq) {
+          this.maskGrid[idx] = 2;
+          this.clearedCells++;
+          newlyCleared++;
+        }
+      }
+    }
+
+    return newlyCleared;
   }
 
   private syncMoundInstances() {
-    const mode = this.getModeSpec();
     this.moundMesh.count = this.mounds.length;
     for (let i = 0; i < this.mounds.length; i++) {
       const m = this.mounds[i];
@@ -801,21 +900,47 @@ export class FrostcrestEngine {
         _dummy.updateMatrix();
         this.moundMesh.setMatrixAt(i, _dummy.matrix);
       } else {
-        const sc = 0.4 + m.amount * 0.8;
-        _dummy.position.set(m.x, 0.01, m.z);
-        _dummy.scale.set(sc, sc * 1.05, sc);
+        const sc = 0.36 + m.amount * 0.78;
+        _dummy.position.set(m.x, 0.04, m.z);
+        _dummy.scale.set(sc, sc * 0.98, sc);
         _dummy.rotation.set(0, m.rotY, 0);
         _dummy.updateMatrix();
         this.moundMesh.setMatrixAt(i, _dummy.matrix);
-
-        _color.set(i % 2 === 0 ? mode.surfaceHex : mode.surfaceDeepHex);
-        this.moundMesh.setColorAt(i, _color);
       }
     }
     this.moundMesh.instanceMatrix.needsUpdate = true;
-    if (this.moundMesh.instanceColor) {
-      this.moundMesh.instanceColor.needsUpdate = true;
+  }
+
+  private syncMegaMoundInstances() {
+    this.megaMoundMesh.count = this.megaMounds.length;
+    this.megaRingMesh.count = this.megaMounds.length;
+    for (let i = 0; i < this.megaMounds.length; i++) {
+      const m = this.megaMounds[i];
+      if (m.amount <= 0.04) {
+        _dummy.position.set(m.x, -10, m.z);
+        _dummy.scale.set(0.001, 0.001, 0.001);
+        _dummy.updateMatrix();
+        this.megaMoundMesh.setMatrixAt(i, _dummy.matrix);
+        this.megaRingMesh.setMatrixAt(i, _dummy.matrix);
+      } else {
+        const sc = 0.62 + m.amount * 0.54;
+        _dummy.position.set(m.x, 0.04, m.z);
+        _dummy.scale.set(sc, sc * 1.05, sc);
+        _dummy.rotation.set(0, m.rotY, 0);
+        _dummy.updateMatrix();
+        this.megaMoundMesh.setMatrixAt(i, _dummy.matrix);
+
+        const ringBob = 0.32 + Math.sin(this.elapsedTime * 4 + i) * 0.14;
+        const ringScale = 0.95 + Math.sin(this.elapsedTime * 4 + i) * 0.08;
+        _dummy.position.set(m.x, ringBob, m.z);
+        _dummy.scale.set(ringScale, ringScale, ringScale);
+        _dummy.rotation.set(0, this.elapsedTime * 1.5, 0);
+        _dummy.updateMatrix();
+        this.megaRingMesh.setMatrixAt(i, _dummy.matrix);
+      }
     }
+    this.megaMoundMesh.instanceMatrix.needsUpdate = true;
+    this.megaRingMesh.instanceMatrix.needsUpdate = true;
   }
 
   private rebuildPlayerRig() {
@@ -842,10 +967,14 @@ export class FrostcrestEngine {
 
   private resetMissions() {
     const s = getFrostcrestStrings(this.save.language);
+    const lvl = this.levelCfg?.level ?? 1;
+    const clearTarget = Math.max(80, Math.round(this.activeCellCount * 0.45));
+    const moundTarget = Math.max(3, Math.min(this.mounds.length + this.megaMounds.length, 3 + Math.floor(lvl * 0.12)));
+    const driftTarget = 120 + lvl * 8;
     this.activeMissions = [
-      { id: 'clear', label: s.missionClearCells(180), progress: 0, target: 180, reward: 220, completed: false },
-      { id: 'mounds', label: s.missionMounds(6), progress: 0, target: 6, reward: 280, completed: false },
-      { id: 'drift', label: s.missionDriftCoins(180), progress: 0, target: 180, reward: 320, completed: false },
+      { id: 'clear', label: s.missionClearCells(clearTarget), progress: 0, target: clearTarget, reward: 180 + lvl * 8, completed: false },
+      { id: 'mounds', label: s.missionMounds(moundTarget), progress: 0, target: moundTarget, reward: 220 + lvl * 10, completed: false },
+      { id: 'drift', label: s.missionDriftCoins(driftTarget), progress: 0, target: driftTarget, reward: 260 + lvl * 12, completed: false },
     ];
   }
 
@@ -854,7 +983,7 @@ export class FrostcrestEngine {
     const h = Math.max(240, this.container.clientHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.applyGraphicsSettings();
     this.renderer.setSize(w, h);
   }
 
@@ -898,6 +1027,13 @@ export class FrostcrestEngine {
     if (typeof input.nitro === 'boolean') this.touchInput.nitro = input.nitro;
   }
 
+  updateSettings(partial: Partial<GameSettings>) {
+    this.save.settings = { ...this.save.settings, ...partial };
+    writeSave(this.save);
+    this.applyGraphicsSettings();
+    this.emitHud();
+  }
+
   setLanguage(lang: LanguageCode) {
     this.save.language = lang;
     writeSave(this.save);
@@ -908,9 +1044,32 @@ export class FrostcrestEngine {
   selectMode(modeId: ModeId) {
     this.save.selectedMode = modeId;
     writeSave(this.save);
-    this.stormWave = 1;
     this.rebuildWorldForMode(this.getModeSpec());
+    this.posX = 0;
+    this.posZ = this.levelCfg.spawnZ;
     this.emitHud();
+  }
+
+  selectLevel(level: number) {
+    const modeId = this.save.selectedMode;
+    const maxUnlocked = this.save.unlockedLevels[modeId] ?? 1;
+    const clamped = Math.max(1, Math.min(maxUnlocked, Math.floor(level)));
+    this.save.selectedLevels[modeId] = clamped;
+    writeSave(this.save);
+    this.rebuildWorldForMode(this.getModeSpec());
+    this.posX = 0;
+    this.posZ = this.levelCfg.spawnZ;
+    this.emitHud();
+  }
+
+  startNextLevel() {
+    const modeId = this.save.selectedMode;
+    const cur = this.getCurrentLevel();
+    const maxUnlocked = this.save.unlockedLevels[modeId] ?? 1;
+    const nextLvl = Math.min(MAX_LEVEL, maxUnlocked, cur + 1);
+    this.save.selectedLevels[modeId] = nextLvl;
+    writeSave(this.save);
+    this.startShift();
   }
 
   toggleMute() {
@@ -930,10 +1089,19 @@ export class FrostcrestEngine {
   startShift() {
     this.audio.unlock();
     this.previewVehicleId = null;
+    this.levelCompleted = false;
+    this.levelReward = 0;
     this.gameState = 'playing';
+
+    this.rebuildWorldForMode(this.getModeSpec());
+
     this.posX = 0;
-    this.posZ = 10;
+    this.posZ = this.levelCfg.spawnZ;
+    this.prevPosX = this.posX;
+    this.prevPosZ = this.posZ;
     this.heading = 0;
+    this.prevBx = 0;
+    this.prevBz = this.posZ - 2.45;
     this.velX = 0;
     this.velZ = 0;
     this.driftYawOffset = 0;
@@ -945,11 +1113,17 @@ export class FrostcrestEngine {
     this.moundsClearedCount = 0;
     this.combo = 1;
     this.comboTimer = 0;
+    this.comboStepAccum = 0;
     this.nitroCharge = 100;
     this.nitroActive = false;
+    this.hyperTurboTimer = 0;
+    this.shakeIntensity = 0;
+    this.nearestTargetAngle = null;
+    this.nearestTargetDist = null;
+
     const shiftBonusSec = ((this.save.upgrades.shiftDuration ?? 1) - 1) * 6;
-    this.timeRemaining = 95 + shiftBonusSec;
-    this.stormWave = 1;
+    this.timeRemaining = this.levelCfg.timeLimitSec + shiftBonusSec;
+
     for (let i = 0; i < this.particlePool.length; i++) {
       this.particlePool[i].active = false;
     }
@@ -957,7 +1131,6 @@ export class FrostcrestEngine {
     this.lastParticleCount = 0;
     this.bannerText = null;
     this.bannerTimer = 0;
-    this.rebuildWorldForMode(this.getModeSpec());
     this.rebuildPlayerRig();
     this.resetMissions();
     this.emitHud();
@@ -981,6 +1154,9 @@ export class FrostcrestEngine {
     this.previewVehicleId = null;
     this.gameState = 'title';
     this.audio.updateEngine(false, 0, false, false);
+    this.rebuildWorldForMode(this.getModeSpec());
+    this.posX = 0;
+    this.posZ = this.levelCfg.spawnZ;
     this.rebuildPlayerRig();
     writeSave(this.save);
     this.emitHud();
@@ -1105,11 +1281,36 @@ export class FrostcrestEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  private updateWeather(dt: number) {
+    const attr = this.weatherPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    const mode = this.getModeSpec();
+    const driftX = mode.id === 'sand' || mode.id === 'dust' ? 4.2 : 0.7;
+
+    for (let i = 0; i < MAX_WEATHER_FLAKES; i++) {
+      const ix = i * 3;
+      arr[ix] += driftX * dt;
+      arr[ix + 1] -= this.weatherSpeeds[i] * dt;
+      if (arr[ix + 1] < 0) {
+        arr[ix] = this.posX + (Math.random() - 0.5) * 90;
+        arr[ix + 1] = 22 + Math.random() * 4;
+        arr[ix + 2] = this.posZ + (Math.random() - 0.5) * 90;
+      }
+    }
+    attr.needsUpdate = true;
+  }
+
   private tick = (now: number) => {
     if (this.disposed) return;
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
     this.elapsedTime += dt;
+
+    this.updateWeather(dt);
+
+    if (this.megaMounds.length > 0) {
+      this.syncMegaMoundInstances();
+    }
 
     if (this.gameState === 'playing') {
       this.updatePlaying(dt);
@@ -1121,15 +1322,22 @@ export class FrostcrestEngine {
       this.camera.position.lerp(_vec3A, 1 - Math.exp(-5 * dt));
       this.camTarget.lerp(_vec3B, 1 - Math.exp(-6 * dt));
       this.camera.lookAt(this.camTarget);
+      this.currentFov = THREE.MathUtils.damp(this.currentFov, 38, 6, dt);
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
     } else {
       const ang = this.elapsedTime * 0.14;
-      _vec3A.set(Math.sin(ang) * 24, 21, Math.cos(ang) * 24);
-      _vec3B.set(0, 0.5, 4);
+      const orbitDist = Math.min(34, this.arenaHalf * 0.95);
+      _vec3A.set(Math.sin(ang) * orbitDist, Math.min(26, orbitDist * 0.9), Math.cos(ang) * orbitDist);
+      _vec3B.set(0, 0.5, this.levelCfg.spawnZ * 0.45);
       this.camera.position.lerp(_vec3A, 1 - Math.exp(-3 * dt));
       this.camTarget.lerp(_vec3B, 1 - Math.exp(-4 * dt));
       this.camera.lookAt(this.camTarget);
-      this.rigHolder.position.set(0, 0, 10);
+      this.rigHolder.position.set(0, 0, this.levelCfg.spawnZ);
       this.rigHolder.rotation.set(0, 0, 0);
+      this.currentFov = THREE.MathUtils.damp(this.currentFov, 38, 6, dt);
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
     }
 
     if (this.activeRig) {
@@ -1213,10 +1421,16 @@ export class FrostcrestEngine {
     const s = getFrostcrestStrings(this.save.language);
 
     const steerIn = Math.max(-1, Math.min(1, this.keyInput.steer + this.touchInput.steer));
-    const throttleIn = Math.max(this.keyInput.throttle, this.touchInput.throttle);
     const reverseIn = Math.max(this.keyInput.reverse, this.touchInput.reverse);
+    const autoThrottle = this.save.settings.autoGas && reverseIn < 0.05 ? 1 : 0;
+    const throttleIn = Math.max(this.keyInput.throttle, this.touchInput.throttle, autoThrottle);
     const wantDrift = this.keyInput.drift || this.touchInput.drift;
     const wantNitro = (this.keyInput.nitro || this.touchInput.nitro) && this.nitroCharge > 2;
+
+    if (this.hyperTurboTimer > 0) {
+      this.hyperTurboTimer = Math.max(0, this.hyperTurboTimer - dt);
+    }
+    const isHyper = this.hyperTurboTimer > 0;
 
     if (wantNitro) {
       this.nitroActive = true;
@@ -1224,17 +1438,28 @@ export class FrostcrestEngine {
       this.nitroCharge = Math.max(0, this.nitroCharge - drainRate * dt);
     } else {
       this.nitroActive = false;
-      const regen = 6 * (1 + ((u.turboRegen ?? 1) - 1) * 0.12);
+      const regen = 6.5 * (1 + ((u.turboRegen ?? 1) - 1) * 0.12);
       this.nitroCharge = Math.min(100, this.nitroCharge + regen * dt);
     }
 
+    // Heavier driving drag when slogging over uncleared mud/thick snow
+    const onUncovered = this.isOnCoverMask(this.posX, this.posZ);
+    const clearPowerBonus = 1 + ((u.clearForce ?? 1) - 1) * 0.06;
+    const mudDrag =
+      !isHyper && onUncovered && mode.id === 'mud'
+        ? Math.min(0.96, 0.84 + (clearPowerBonus - 1) * 0.25)
+        : !isHyper && onUncovered
+          ? Math.min(0.98, 0.93 + (clearPowerBonus - 1) * 0.12)
+          : 1.0;
+
     const aeroDragBonus = 1 + ((u.headlightBeam ?? 1) - 1) * 0.025;
-    const powerMult = (1 + ((u.enginePower ?? 1) - 1) * 0.065) * aeroDragBonus;
-    const topSpeed = spec.baseSpeed * powerMult * (this.nitroActive ? 1.48 : 1.0);
+    const powerMult = (1 + ((u.enginePower ?? 1) - 1) * 0.065) * aeroDragBonus * mudDrag;
+    const speedBoostMult = isHyper ? 2.15 : this.nitroActive ? 1.48 : 1.0;
+    const topSpeed = spec.baseSpeed * powerMult * speedBoostMult;
     const forwardSpeed = -(this.velX * Math.sin(this.heading) + this.velZ * Math.cos(this.heading));
 
-    // Steering & Drift Kinematics (smoothly damped for 60 FPS feel)
-    const gripMult = Math.min(1.0, mode.friction + ((u.tireGrip ?? 1) - 1) * 0.015);
+    // Smooth steering & drift kinematics
+    const gripMult = Math.min(1.0, mode.friction + ((u.tireGrip ?? 1) - 1) * 0.018);
     const steerAgility = 1 + ((u.steeringResponse ?? 1) - 1) * 0.05;
     const activeTurn = spec.turnSpeed * steerAgility * (1 + ((u.suspension ?? 1) - 1) * 0.035) * (wantDrift ? 1.32 : 1.0);
     const speedFactor = Math.min(1, Math.hypot(this.velX, this.velZ) / 4.5);
@@ -1246,7 +1471,9 @@ export class FrostcrestEngine {
     const fz = -Math.cos(this.heading);
 
     const brakeMult = 1 + ((u.brakingForce ?? 1) - 1) * 0.08;
-    const accelMag = (throttleIn * 28 - reverseIn * 18 * brakeMult) * powerMult * (this.nitroActive ? 1.55 : 1.0);
+    const accelBoost = isHyper ? 2.4 : this.nitroActive ? 1.55 : 1.0;
+    const effectiveThrottle = isHyper ? Math.max(throttleIn, 0.9) : throttleIn;
+    const accelMag = (effectiveThrottle * 28 - reverseIn * 18 * brakeMult) * powerMult * accelBoost;
     this.velX += fx * accelMag * dt;
     this.velZ += fz * accelMag * dt;
 
@@ -1256,7 +1483,7 @@ export class FrostcrestEngine {
     const latDamp = wantDrift ? 1.6 : 6.8 * gripMult;
     const newLat = latSpeed * Math.exp(-latDamp * dt);
     const fwdVel = this.velX * fx + this.velZ * fz;
-    const fwdDamp = throttleIn > 0.05 || reverseIn > 0.05 ? 0.55 : 3.4 * brakeMult;
+    const fwdDamp = effectiveThrottle > 0.05 || reverseIn > 0.05 ? 0.55 : 3.4 * brakeMult;
     const clampedFwd = Math.max(-topSpeed * 0.5, Math.min(topSpeed, fwdVel * Math.exp(-fwdDamp * dt)));
 
     this.velX = fx * clampedFwd + rx * newLat;
@@ -1265,10 +1492,9 @@ export class FrostcrestEngine {
     this.posX += this.velX * dt;
     this.posZ += this.velZ * dt;
 
-    // Resolve collisions against houses, concrete barriers, streetlamps & perimeter
     this.resolveObstacleCollisions(spec.collisionRadius * 1.24);
 
-    const bound = 34.0;
+    const bound = this.arenaHalf - 1.8;
     if (Math.abs(this.posX) > bound) {
       this.posX = Math.sign(this.posX) * bound;
       this.velX *= -0.3;
@@ -1283,36 +1509,53 @@ export class FrostcrestEngine {
     const targetSlipYaw = this.isDrifting ? -this.currentSteer * 0.24 : 0;
     this.driftYawOffset = THREE.MathUtils.damp(this.driftYawOffset, targetSlipYaw, 10, dt);
 
-    // Smooth body suspension pitch (accel/brake) & roll (cornering)
-    const targetPitch = THREE.MathUtils.clamp((throttleIn - reverseIn) * -0.04, -0.05, 0.05);
+    const targetPitch = THREE.MathUtils.clamp((effectiveThrottle - reverseIn) * -0.045, -0.055, 0.055);
     const targetRoll = THREE.MathUtils.clamp(-this.currentSteer * speedFactor * 0.06, -0.07, 0.07);
     this.rigPitch = THREE.MathUtils.damp(this.rigPitch, targetPitch, 8.5, dt);
     this.rigRoll = THREE.MathUtils.damp(this.rigRoll, targetRoll, 8.5, dt);
 
-    // Light rear-tire snow/dust kickup while moving fast or drifting
-    if (speedMag > 6.0) {
-      const sprayRate = this.isDrifting ? 0.03 : 0.07;
+    // Rear tire kickup + Hyper-Turbo exhaust trail
+    if (isHyper) {
+      this.hyperTrailAccum += dt;
+      if (this.hyperTrailAccum >= 0.018) {
+        this.hyperTrailAccum = 0;
+        for (const side of [-0.95, 0.95]) {
+          this.spawnSpray(
+            this.posX - fx * 1.6 + rx * side,
+            0.42,
+            this.posZ - fz * 1.6 + rz * side,
+            -fx * 5.5 + (Math.random() - 0.5) * 3,
+            1.8 + Math.random() * 1.8,
+            -fz * 5.5 + (Math.random() - 0.5) * 3,
+            true
+          );
+        }
+      }
+    } else if (speedMag > 6.0) {
+      const sprayRate = this.isDrifting ? 0.03 : 0.075;
       this.tireSprayAccum += dt;
       if (this.tireSprayAccum >= sprayRate) {
         this.tireSprayAccum = 0;
         const sideSign = Math.random() < 0.5 ? -1 : 1;
-        const wx = this.posX - fx * 1.4 + rx * sideSign * 0.95;
-        const wz = this.posZ - fz * 1.4 + rz * sideSign * 0.95;
         this.spawnSpray(
-          wx,
+          this.posX - fx * 1.4 + rx * sideSign * 0.95,
           0.22,
-          wz,
+          this.posZ - fz * 1.4 + rz * sideSign * 0.95,
           -fx * (1.8 + Math.random() * 1.4) + rx * sideSign * 0.9,
           1.4 + Math.random() * 1.2,
-          -fz * (1.8 + Math.random() * 1.4) + rz * sideSign * 0.9
+          -fz * (1.8 + Math.random() * 1.4) + rz * sideSign * 0.9,
+          false
         );
       }
     }
 
-    const driftHoldBonus = 2.8 + ((u.driftCombo ?? 1) - 1) * 0.35;
+    const driftHoldBonus = 3.0 + ((u.driftCombo ?? 1) - 1) * 0.35;
     if (this.comboTimer > 0) {
       this.comboTimer -= dt;
-      if (this.comboTimer <= 0) this.combo = 1;
+      if (this.comboTimer <= 0) {
+        this.combo = 1;
+        this.comboStepAccum = 0;
+      }
     }
 
     this.rigHolder.position.set(this.posX, 0, this.posZ);
@@ -1325,74 +1568,66 @@ export class FrostcrestEngine {
       for (const sw of this.activeRig.spinWheels) {
         sw.rotation.x -= (clampedFwd * dt) / 0.45;
       }
-      const isBraking = reverseIn > 0.05 || (throttleIn < 0.05 && speedMag > 1.8);
+      const isBraking = reverseIn > 0.05 || (effectiveThrottle < 0.05 && speedMag > 1.8);
       this.activeRig.taillightMaterial.emissiveIntensity = isBraking ? 3.2 : 1.05;
     }
 
-    // Widened 3-point Front Blade Surface Clearing + Deep Mounds Clearing (for 1.28x scaled rigs)
+    // Smooth Continuous Curved AlphaMap Blade Erasure
     const bladeDist = 2.45;
     const bx = this.posX + fx * bladeDist;
     const bz = this.posZ + fz * bladeDist;
-    const bladeRadius =
-      (spec.bladeWidth * 0.64) *
-      (1 + ((u.bladeWidth ?? 1) - 1) * 0.045) +
-      ((u.magnetRadius ?? 1) - 1) * 0.2;
-    const bladeRadiusSq = bladeRadius * bladeRadius;
-    const bladeWing = bladeRadius * 0.65;
+    const baseBladeRadius =
+      spec.bladeWidth * 0.64 * (1 + ((u.bladeWidth ?? 1) - 1) * 0.045) + ((u.magnetRadius ?? 1) - 1) * 0.2;
+    const bladeRadius = isHyper ? baseBladeRadius * 2.0 : baseBladeRadius;
+    const heaterRadius = (u.heaterCore ?? 1) > 1 ? 2.0 + ((u.heaterCore ?? 1) - 1) * 0.24 : 0;
+
+    let newlyClearedThisFrame = this.eraseBrushSegment(this.prevBx, this.prevBz, bx, bz, bladeRadius);
+    if (heaterRadius > 0) {
+      newlyClearedThisFrame += this.eraseBrushSegment(this.prevPosX, this.prevPosZ, this.posX, this.posZ, heaterRadius);
+    }
+
+    const moved = Math.hypot(bx - this.prevBx, bz - this.prevBz) > 0.015;
+    if (moved || newlyClearedThisFrame > 0) {
+      this.alphaMapTex.needsUpdate = true;
+    }
+
+    this.prevBx = bx;
+    this.prevBz = bz;
+    this.prevPosX = this.posX;
+    this.prevPosZ = this.posZ;
+
+    let activelyClearing = newlyClearedThisFrame > 0;
+    if (newlyClearedThisFrame > 0) {
+      const burstCount = Math.min(5, Math.max(1, Math.ceil(newlyClearedThisFrame / 5)));
+      for (let b = 0; b < burstCount; b++) {
+        this.spawnSpray(
+          bx + rx * (Math.random() - 0.5) * bladeRadius * 1.4,
+          0.32,
+          bz + rz * (Math.random() - 0.5) * bladeRadius * 1.4,
+          rx * (Math.random() - 0.5) * 6 + fx * 3,
+          2.2 + Math.random() * 2.2,
+          rz * (Math.random() - 0.5) * 6 + fz * 3,
+          isHyper
+        );
+      }
+    }
+
+    // Regular 3D Heap Mounds
+    const clearPower = spec.clearPower * (1 + ((u.clearForce ?? 1) - 1) * 0.14) * (isHyper ? 3.2 : 1.0);
+    const bladeWing = bladeRadius * 0.68;
     const bxL = bx - rx * bladeWing;
     const bzL = bz - rz * bladeWing;
     const bxR = bx + rx * bladeWing;
     const bzR = bz + rz * bladeWing;
 
-    const clearPower = spec.clearPower * (1 + ((u.clearForce ?? 1) - 1) * 0.14);
-    const heaterRadius = (u.heaterCore ?? 1) > 1 ? 2.1 + ((u.heaterCore ?? 1) - 1) * 0.26 : 0;
-    const heaterRadiusSq = heaterRadius * heaterRadius;
-
-    let cellsDirty = false;
-    let newlyClearedThisFrame = 0;
-    let activelyClearing = false;
-
-    for (let i = 0; i < this.cells.length; i++) {
-      const c = this.cells[i];
-      if (c.amount <= 0.03) continue;
-
-      const dCSq = (c.x - bx) * (c.x - bx) + (c.z - bz) * (c.z - bz);
-      const dLSq = (c.x - bxL) * (c.x - bxL) + (c.z - bzL) * (c.z - bzL);
-      const dRSq = (c.x - bxR) * (c.x - bxR) + (c.z - bzR) * (c.z - bzR);
-      const minBladeSq = Math.min(dCSq, dLSq, dRSq);
-      const dRigSq = heaterRadius > 0 ? (c.x - this.posX) * (c.x - this.posX) + (c.z - this.posZ) * (c.z - this.posZ) : 999999;
-
-      if (minBladeSq <= bladeRadiusSq || dRigSq <= heaterRadiusSq) {
-        activelyClearing = true;
-        const prev = c.amount;
-        const cut = (dRigSq <= heaterRadiusSq ? 1.65 : 1.08) * clearPower * (0.75 + speedMag * 0.13) * dt * 5.6;
-        c.amount = Math.max(0, c.amount - cut);
-        if (prev > 0.03 && c.amount <= 0.03) {
-          c.amount = 0;
-          this.clearedCells += 1;
-          newlyClearedThisFrame += 1;
-          cellsDirty = true;
-          this.spawnSpray(
-            c.x,
-            0.35,
-            c.z,
-            rx * (Math.random() - 0.5) * 6 + fx * 3,
-            2.5 + Math.random() * 2.5,
-            rz * (Math.random() - 0.5) * 6 + fz * 3
-          );
-        } else if (Math.abs(c.amount - prev) > 0.04) {
-          cellsDirty = true;
-        }
-      }
-    }
-
-    // Collectible Deep Mounds Check (3-point blade span)
     let moundsDirty = false;
     const maxComboCap = 8 + Math.floor(((u.comboMultiplier ?? 1) - 1) * 1.2);
     const yieldMult =
       (1 + spec.payoutBonusPct / 100) *
       (1 + ((u.coinYield ?? 1) - 1) * 0.1) *
-      mode.payoutMult;
+      mode.payoutMult *
+      (isHyper ? 1.35 : 1.0);
+    const moundBonusMult = 1 + ((u.pileBonus ?? 1) - 1) * 0.16;
 
     for (let i = 0; i < this.mounds.length; i++) {
       const m = this.mounds[i];
@@ -1405,34 +1640,78 @@ export class FrostcrestEngine {
       if (minDistSq <= hitRad * hitRad) {
         activelyClearing = true;
         const prev = m.amount;
-        m.amount = Math.max(0, m.amount - clearPower * (0.85 + speedMag * 0.11) * dt * 1.85);
+        m.amount = Math.max(0, m.amount - (isHyper ? 10 : clearPower * (0.9 + speedMag * 0.12) * dt * 2.1));
         moundsDirty = true;
-        if (Math.random() < 0.65) {
+        if (Math.random() < 0.7) {
           this.spawnSpray(
             m.x,
             0.65,
             m.z,
             rx * (Math.random() - 0.5) * 7 + fx * 3.5,
             3.2 + Math.random() * 2.8,
-            rz * (Math.random() - 0.5) * 7 + fz * 3.5
+            rz * (Math.random() - 0.5) * 7 + fz * 3.5,
+            isHyper
           );
         }
         if (prev > 0.04 && m.amount <= 0.04) {
           m.amount = 0;
           this.moundsClearedCount += 1;
-          const moundBonusMult = 1 + ((u.pileBonus ?? 1) - 1) * 0.16;
           const bonusCoins = Math.max(8, Math.round(28 * yieldMult * moundBonusMult));
           this.runCoins += bonusCoins;
           this.save.coins += bonusCoins;
           this.save.totalCoinsEarned += bonusCoins;
           this.nitroCharge = Math.min(100, this.nitroCharge + 14);
+          this.combo = Math.min(maxComboCap, this.combo + 1);
+          this.comboTimer = driftHoldBonus;
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.22);
           this.audio.playCoin();
           this.showBanner(s.moundClearedBanner(bonusCoins), 'gold', 1.25);
         }
       }
     }
 
-    // Articulated front plow blade vertical & tilt motion
+    // Rare Glowing Mega Mounds -> Triggers 3.8s Hyper-Turbo!
+    let megaDirty = false;
+    for (let i = 0; i < this.megaMounds.length; i++) {
+      const m = this.megaMounds[i];
+      if (m.amount <= 0.04) continue;
+      const dSq = (m.x - this.posX) * (m.x - this.posX) + (m.z - this.posZ) * (m.z - this.posZ);
+      const dBSq = (m.x - bx) * (m.x - bx) + (m.z - bz) * (m.z - bz);
+      const hitRad = bladeRadius + m.radius * 0.9;
+      if (Math.min(dSq, dBSq) <= hitRad * hitRad) {
+        m.amount = 0;
+        megaDirty = true;
+        this.moundsClearedCount += 1;
+        this.hyperTurboTimer = 3.8;
+        this.nitroCharge = 100;
+        this.shakeIntensity = 0.58;
+        this.combo = Math.min(maxComboCap, this.combo + 2);
+        this.comboTimer = driftHoldBonus + 1.5;
+
+        const megaBonus = Math.max(95, Math.round(135 * yieldMult * moundBonusMult));
+        this.runCoins += megaBonus;
+        this.save.coins += megaBonus;
+        this.save.totalCoinsEarned += megaBonus;
+
+        for (let k = 0; k < 28; k++) {
+          const ang = (k / 28) * Math.PI * 2;
+          const spd = 4 + Math.random() * 6.5;
+          this.spawnSpray(
+            m.x,
+            0.85,
+            m.z,
+            Math.cos(ang) * spd,
+            3.5 + Math.random() * 4.0,
+            Math.sin(ang) * spd,
+            true
+          );
+        }
+
+        this.audio.playMegaExplosion();
+        this.showBanner(s.hyperTurboBanner(megaBonus), 'gold', 2.2);
+      }
+    }
+
     if (this.activeRig) {
       const targetOffset = activelyClearing ? -0.055 : speedMag > 2 ? 0.035 : 0;
       this.bladeAnimOffset = THREE.MathUtils.damp(this.bladeAnimOffset, targetOffset, 10, dt);
@@ -1447,34 +1726,36 @@ export class FrostcrestEngine {
     }
 
     if (newlyClearedThisFrame > 0) {
-      if (this.isDrifting) {
-        this.combo = Math.min(maxComboCap, this.combo + (newlyClearedThisFrame >= 2 ? 1 : 0));
-        this.comboTimer = driftHoldBonus;
-      } else if (this.comboTimer <= 0) {
-        this.combo = 1;
+      this.comboStepAccum += newlyClearedThisFrame * (this.isDrifting || isHyper ? 2 : 1);
+      if (this.comboStepAccum >= 26) {
+        this.comboStepAccum = 0;
+        this.combo = Math.min(maxComboCap, this.combo + 1);
       }
+      this.comboTimer = driftHoldBonus;
       this.save.bestCombo = Math.max(this.save.bestCombo, this.combo);
 
       const comboBonusStep = 0.14 + ((u.comboMultiplier ?? 1) - 1) * 0.025;
-      // Lower base payout per cell (2 coins vs 6 previously) for steady, rewarding progression
-      const earned = Math.max(1, Math.round(newlyClearedThisFrame * 2 * yieldMult * (1 + (this.combo - 1) * comboBonusStep)));
+      // Scale earnings proportionally from 128x128 resolution (~0.55x of old 36x36 count per meter)
+      const earned = Math.max(1, Math.round(newlyClearedThisFrame * 0.35 * yieldMult * (1 + (this.combo - 1) * comboBonusStep)));
       this.runCoins += earned;
       this.save.coins += earned;
       this.save.totalCoinsEarned += earned;
       if (this.isDrifting) {
         this.driftCoinsEarned += earned;
-        if (this.combo >= 3 && Math.random() < 0.2) {
+        if (this.combo >= 3 && Math.random() < 0.14) {
           this.showBanner(s.driftComboBanner(this.combo, earned), 'cyan', 1.0);
         }
       }
-      this.audio.playClearPop(0.85 + Math.min(0.6, this.combo * 0.06));
+      if (newlyClearedThisFrame >= 2) {
+        this.audio.playClearPop(0.85 + Math.min(0.6, this.combo * 0.06));
+      }
     }
 
-    if (cellsDirty) {
-      this.syncSurfaceInstances();
-    }
     if (moundsDirty) {
       this.syncMoundInstances();
+    }
+    if (megaDirty) {
+      this.syncMegaMoundInstances();
     }
 
     // Update Missions
@@ -1495,32 +1776,120 @@ export class FrostcrestEngine {
       }
     }
 
-    // Check Wave Completion (>= 95% cleared)
-    const clearedPct = this.activeCellCount > 0 ? Math.round((this.clearedCells / this.activeCellCount) * 100) : 0;
+    // Level Completion Check (>= 97% cleared -> Auto-Clean remaining crumbs & Unlock Next Level!)
+    const clearedPct = this.activeCellCount > 0 ? Math.min(100, Math.round((this.clearedCells / this.activeCellCount) * 100)) : 0;
     this.save.bestClearedPct = Math.max(this.save.bestClearedPct, clearedPct);
-    if (clearedPct >= 95) {
-      const waveBonus = Math.round(160 * this.stormWave * mode.payoutMult);
-      this.runCoins += waveBonus;
-      this.save.coins += waveBonus;
-      this.save.totalCoinsEarned += waveBonus;
+    if (clearedPct >= 97) {
+      this.alphaCtx.fillStyle = '#000000';
+      this.alphaCtx.fillRect(0, 0, ALPHA_RES, ALPHA_RES);
+      this.alphaMapTex.needsUpdate = true;
+      this.clearedCells = this.activeCellCount;
+
+      const reward = Math.round(this.levelCfg.completionReward * (1 + spec.payoutBonusPct / 200));
+      this.levelReward = reward;
+      this.runCoins += reward;
+      this.save.coins += reward;
+      this.save.totalCoinsEarned += reward;
+      this.save.roundsCompleted += 1;
+      this.save.bestClearedPct = 100;
+
+      const curLevel = this.levelCfg.level;
+      const curUnlocked = this.save.unlockedLevels[mode.id] ?? 1;
+      if (curLevel >= curUnlocked && curUnlocked < MAX_LEVEL) {
+        this.save.unlockedLevels[mode.id] = curUnlocked + 1;
+      }
+
+      this.levelCompleted = true;
+      this.gameState = 'roundComplete';
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.28);
       this.audio.playWaveComplete();
-      this.showBanner(s.waveClearedBanner(this.stormWave, waveBonus), 'gold', 1.8);
-      this.stormWave += 1;
-      this.timeRemaining = Math.min(140, this.timeRemaining + 32);
-      this.populateSurfacePiles(mode);
+      this.audio.updateEngine(false, 0, false, false, false);
+      writeSave(this.save);
+      this.emitHud();
+      return;
+    }
+
+    // Nearest Remaining Target Arrow Calculation when >= 85% cleared
+    if (clearedPct >= 85) {
+      let bestDistSq = Infinity;
+      let bestX = 0;
+      let bestZ = 0;
+      const span = this.arenaHalf * 2;
+      const cellStep = span / MASK_RES;
+
+      for (let gz = 0; gz < MASK_RES; gz += 2) {
+        const wz = -this.arenaHalf + (gz + 0.5) * cellStep;
+        const rowOffset = gz * MASK_RES;
+        for (let gx = 0; gx < MASK_RES; gx += 2) {
+          if (this.maskGrid[rowOffset + gx] !== 1) continue;
+          const wx = -this.arenaHalf + (gx + 0.5) * cellStep;
+          const dSq = (wx - this.posX) * (wx - this.posX) + (wz - this.posZ) * (wz - this.posZ);
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestX = wx;
+            bestZ = wz;
+          }
+        }
+      }
+      for (let i = 0; i < this.mounds.length; i++) {
+        const m = this.mounds[i];
+        if (m.amount <= 0.04) continue;
+        const dSq = (m.x - this.posX) * (m.x - this.posX) + (m.z - this.posZ) * (m.z - this.posZ);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestX = m.x;
+          bestZ = m.z;
+        }
+      }
+      if (bestDistSq < Infinity) {
+        const dx = bestX - this.posX;
+        const dz = bestZ - this.posZ;
+        this.camera.getWorldDirection(_camFwd);
+        _camFwd.y = 0;
+        _camFwd.normalize();
+        _camRight.set(-_camFwd.z, 0, _camFwd.x);
+        const rightComp = dx * _camRight.x + dz * _camRight.z;
+        const fwdComp = dx * _camFwd.x + dz * _camFwd.z;
+        this.nearestTargetAngle = Math.atan2(rightComp, fwdComp);
+        this.nearestTargetDist = Math.round(Math.sqrt(bestDistSq));
+      } else {
+        this.nearestTargetAngle = null;
+        this.nearestTargetDist = null;
+      }
+    } else {
+      this.nearestTargetAngle = null;
+      this.nearestTargetDist = null;
     }
 
     this.updateParticles(dt, mode.particleHex);
 
-    // Smooth Isometric Camera Follow (damped, zero snapping)
-    _vec3A.set(this.posX + 18.5, 22.0, this.posZ + 19.5);
-    _vec3B.set(this.posX + fx * 2.5, 0.6, this.posZ + fz * 2.5);
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _vec3A.x, 6.5, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _vec3A.y, 6.5, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _vec3A.z, 6.5, dt);
-    this.camTarget.x = THREE.MathUtils.damp(this.camTarget.x, _vec3B.x, 8.5, dt);
-    this.camTarget.y = THREE.MathUtils.damp(this.camTarget.y, _vec3B.y, 8.5, dt);
-    this.camTarget.z = THREE.MathUtils.damp(this.camTarget.z, _vec3B.z, 8.5, dt);
+    // Camera Mode Offset + Dynamic Hyper-Turbo FOV Boost + Gentle Screen Shake
+    const camMode = this.save.settings.cameraMode;
+    const offX = camMode === 'close' ? 13.5 : camMode === 'wide' ? 24.5 : 18.5;
+    const offY = camMode === 'close' ? 15.5 : camMode === 'wide' ? 28.5 : 22.0;
+    const offZ = camMode === 'close' ? 14.5 : camMode === 'wide' ? 26.0 : 19.5;
+    const baseFov = camMode === 'close' ? 40 : camMode === 'wide' ? 42 : 38;
+    const targetFov = baseFov + (isHyper ? 11.5 : this.nitroActive ? 4.5 : 0);
+
+    this.currentFov = THREE.MathUtils.damp(this.currentFov, targetFov, 7, dt);
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.shakeIntensity = THREE.MathUtils.damp(this.shakeIntensity, 0, 10, dt);
+    const sx = this.shakeIntensity > 0.006 ? (Math.random() - 0.5) * this.shakeIntensity : 0;
+    const sy = this.shakeIntensity > 0.006 ? (Math.random() - 0.5) * this.shakeIntensity * 0.7 : 0;
+    const sz = this.shakeIntensity > 0.006 ? (Math.random() - 0.5) * this.shakeIntensity : 0;
+
+    _vec3A.set(this.posX + offX + sx, offY + sy, this.posZ + offZ + sz);
+    _vec3B.set(this.posX + fx * 2.5 + sx * 0.4, 0.6 + sy * 0.4, this.posZ + fz * 2.5 + sz * 0.4);
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _vec3A.x, 7.0, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _vec3A.y, 7.0, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _vec3A.z, 7.0, dt);
+    this.camTarget.x = THREE.MathUtils.damp(this.camTarget.x, _vec3B.x, 9.0, dt);
+    this.camTarget.y = THREE.MathUtils.damp(this.camTarget.y, _vec3B.y, 9.0, dt);
+    this.camTarget.z = THREE.MathUtils.damp(this.camTarget.z, _vec3B.z, 9.0, dt);
     this.camera.lookAt(this.camTarget);
 
     if (this.bannerTimer > 0) {
@@ -1530,9 +1899,11 @@ export class FrostcrestEngine {
 
     this.timeRemaining = Math.max(0, this.timeRemaining - dt);
     if (this.timeRemaining <= 0) {
+      this.levelCompleted = false;
+      this.levelReward = 0;
       this.gameState = 'roundComplete';
       this.save.roundsCompleted += 1;
-      this.audio.updateEngine(false, 0, false, false);
+      this.audio.updateEngine(false, 0, false, false, false);
       writeSave(this.save);
       this.emitHud();
       return;
@@ -1544,11 +1915,10 @@ export class FrostcrestEngine {
       spec.archetype === 'sweeper' ||
       spec.archetype === 'mining' ||
       spec.archetype === 'titan';
-    this.audio.updateEngine(true, Math.min(1, speedMag / topSpeed), this.nitroActive, isHeavy);
+    this.audio.updateEngine(true, Math.min(1, speedMag / topSpeed), this.nitroActive, isHeavy, isHyper);
   }
 
-  private spawnSpray(x: number, y: number, z: number, vx: number, vy: number, vz: number) {
-    // Zero-allocation circular pool slot lookup
+  private spawnSpray(x: number, y: number, z: number, vx: number, vy: number, vz: number, isHyper: boolean) {
     for (let attempt = 0; attempt < MAX_PARTICLES; attempt++) {
       const idx = (this.particleCursor + attempt) % MAX_PARTICLES;
       const slot = this.particlePool[idx];
@@ -1560,8 +1930,9 @@ export class FrostcrestEngine {
         slot.vx = vx;
         slot.vy = vy;
         slot.vz = vz;
-        slot.life = 0.55;
-        slot.maxLife = 0.55;
+        slot.life = isHyper ? 0.72 : 0.55;
+        slot.maxLife = slot.life;
+        slot.isHyper = isHyper;
         this.particleCursor = (idx + 1) % MAX_PARTICLES;
         return;
       }
@@ -1570,7 +1941,6 @@ export class FrostcrestEngine {
 
   private updateParticles(dt: number, colorHex: string) {
     let activeCount = 0;
-    _color.set(colorHex);
 
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const p = this.particlePool[i];
@@ -1587,12 +1957,13 @@ export class FrostcrestEngine {
         continue;
       }
 
-      const sc = Math.max(0.15, p.life / p.maxLife);
+      const sc = Math.max(0.18, (p.life / p.maxLife) * (p.isHyper ? 1.45 : 1.0));
       _dummy.position.set(p.x, p.y, p.z);
       _dummy.scale.set(sc, sc, sc);
       _dummy.rotation.set(p.life * 5, p.life * 4, 0);
       _dummy.updateMatrix();
       this.particleMesh.setMatrixAt(activeCount, _dummy.matrix);
+      _color.set(p.isHyper ? (activeCount % 2 === 0 ? '#fde047' : '#38bdf8') : colorHex);
       this.particleMesh.setColorAt(activeCount, _color);
       activeCount++;
     }
@@ -1608,34 +1979,55 @@ export class FrostcrestEngine {
   }
 
   private emitHud() {
-    const clearedPct = this.activeCellCount > 0 ? Math.min(100, Math.round((this.clearedCells / this.activeCellCount) * 100)) : 0;
+    const clearedPct =
+      this.activeCellCount > 0 ? Math.min(100, Math.round((this.clearedCells / this.activeCellCount) * 100)) : 0;
     const speedKmh = Math.round(Math.hypot(this.velX, this.velZ) * 4.2);
+    const level = this.levelCfg?.level ?? this.getCurrentLevel();
+    const unlockedLevel = this.save.unlockedLevels[this.save.selectedMode] ?? 1;
+
     this.onHudUpdate({
       language: this.save.language,
       gameState: this.gameState,
       modeId: this.save.selectedMode,
+      level,
+      maxLevel: MAX_LEVEL,
+      unlockedLevel,
+      levelCompleted: this.levelCompleted,
+      levelReward: this.levelReward,
       vehicleId: this.save.selectedVehicle,
       previewVehicleId: this.previewVehicleId,
       coins: this.save.coins,
       runCoins: this.runCoins,
       clearedPct,
-      targetPct: 95,
+      targetPct: 97,
       moundsCleared: this.moundsClearedCount,
-      moundsTotal: this.mounds.length,
+      moundsTotal: this.mounds.length + this.megaMounds.length,
       speedKmh,
       combo: this.combo,
       comboTimerRatio: Math.max(0, Math.min(1, this.comboTimer / 3.2)),
       drifting: this.isDrifting,
       nitroCharge: Math.round(this.nitroCharge),
       nitroActive: this.nitroActive,
+      hyperTurboActive: this.hyperTurboTimer > 0,
+      hyperTurboTimeLeft: Number(this.hyperTurboTimer.toFixed(1)),
+      nearestTargetAngle: this.nearestTargetAngle,
+      nearestTargetDist: this.nearestTargetDist,
       beaconActive: this.beaconActive,
       timeRemaining: Math.ceil(this.timeRemaining),
-      stormWave: this.stormWave,
+      stormWave: level,
       muted: this.save.muted,
       activeMissions: this.activeMissions.map((m) => ({ ...m })),
       bannerText: this.bannerText,
       bannerTone: this.bannerTone,
-      save: { ...this.save, upgrades: { ...this.save.upgrades }, mods: { ...this.save.mods } },
+      settings: { ...this.save.settings },
+      save: {
+        ...this.save,
+        unlockedLevels: { ...this.save.unlockedLevels },
+        selectedLevels: { ...this.save.selectedLevels },
+        upgrades: { ...this.save.upgrades },
+        mods: { ...this.save.mods },
+        settings: { ...this.save.settings },
+      },
     });
   }
 
@@ -1653,12 +2045,19 @@ export class FrostcrestEngine {
     this.disposeGroup(this.rigHolder);
     this.roadTex?.dispose();
     this.groundTex?.dispose();
-    this.surfaceMesh.geometry.dispose();
-    (this.surfaceMesh.material as THREE.Material).dispose();
+    this.alphaMapTex.dispose();
+    this.surfaceCoverMesh.geometry.dispose();
+    (this.surfaceCoverMesh.material as THREE.Material).dispose();
     this.moundMesh.geometry.dispose();
     (this.moundMesh.material as THREE.Material).dispose();
+    this.megaMoundMesh.geometry.dispose();
+    (this.megaMoundMesh.material as THREE.Material).dispose();
+    this.megaRingMesh.geometry.dispose();
+    (this.megaRingMesh.material as THREE.Material).dispose();
     this.particleMesh.geometry.dispose();
     (this.particleMesh.material as THREE.Material).dispose();
+    this.weatherPoints.geometry.dispose();
+    (this.weatherPoints.material as THREE.Material).dispose();
     this.envTexture?.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

@@ -1,0 +1,31 @@
+Oyunun mevcut araçlarını, shop/renk sistemini, upgrade'leri, görevleri ve çoklu harita yapısını (kar, su, kum, çamur) BOZMADAN, orijinalliğini koruyarak oyunu en üst kaliteye çıkaracak şu güncellemeleri yap:
+
+1. MOBİL TUŞ DÜZENİ VE MEVCUT TURBO BUTONU:
+- Sanal joystick'i kaldır. Telefonda çok rahat oynanabilmesi için ekranın sol alt köşesine büyük SOL (◀) ve SAĞ (▶) yön butonları koy.
+- Sağ alt köşeye GAZ (İleri), GERİ/FREN ve oyunda zaten var olan TURBO butonunu yerleştir (Turbo dolum barıyla net görünsün ve akıcı çalışsın).
+- Basılı tutunca kesintisiz çalışsın, parmak kaydırmada sayfa kaymasın. Bilgisayarda klavye (WASD / Ok tuşları + Turbo tuşu) çalışmaya devam etsin.
+
+2. GERÇEKÇİ HARİTALAR VE YAPMACIK OLMAYAN EVLER:
+- Evleri düz kutular gibi yapmacık bırakma; gerçekçi mimari detaylar ekle: eğimli/saçaklı çatılar, çerçeveli ve içinden sıcak ışık sızan pencereler, kapılar, giriş basamakları, bacalar ve farklı renk/boyut varyasyonları (performansı korumak için modüler/paylaşımlı materyallerle).
+- Haritaları daha gerçekçi yap: şerit çizgili asfalt yollar, kaldırım bordürleri, sıcak ışıklı sokak lambaları, üzerinde kar/kum detayı olan ağaçlar, çitler, banklar, trafik konileri/bariyerler ve haritanın temasına uygun atmosferik sis (karlı haritada hafif yağan kar taneleri, araç farlarının önünü aydınlatması).
+
+3. DÜZ ZEMİN ÖRTÜSÜ + TOP/TEPECİK YIĞINLAR:
+- Normal kar, toz, çamur ve su tabakasını yuvarlak toplar yerine yere dümdüz serilmiş pürüzsüz bir örtü/katman şeklinde yap (araba geçtikçe o şerit tertemiz açılsın ve altından gerçekçi asfalt/zemin net biçimde çıksın).
+- Sadece haritanın çeşitli yerlerindeki kar, toz, çamur ve su yığınlarını 3D top/tepecik öbekleri şeklinde oluştur.
+
+4. MEGA YIĞINLAR & IŞINLANMA HIZINDA HYPER-TURBO:
+- Haritalara nadir ve parlayan büyük "Mega Yığınlar" ekle.
+- Oyuncu Mega Yığına girdiğinde 3-4 saniyelik Hyper-Turbo moduna geçsin: araç ışınlanıyormuş gibi çok hızlı gitsin, kamera açısı hafif genişlesin (FOV boost), ekranda hız çizgileri çıksın, arkasından yoğun efekt bıraksın ve önündeki geniş bir alanı tek hamlede temizleyip ekstra bonus para versin.
+
+5. OYUN HİSSİ, SESLER VE AKILLI YARDIMCILAR:
+- Ses Efektleri (Dosyasız): Harici ses dosyası kullanmadan Web Audio API ile hafif tatlı kar/su temizleme sesi, motor/turbo sesi, para kazanma sesi, Mega Yığın patlama sesi ve sağ üstte çalışan bir Ses Aç/Kapat butonu ekle.
+- Kombo & Vuruş Hissi: Durmadan seri temizledikçe COMBO x2, x3, x5 sayacı çıksın; büyük yığınları ve Mega Yığınları alınca çok hafif tatlı bir kamera sarsıntısı (screen shake) ve uçuşan parçacıklar olsun.
+- Son Kirleri Bulma Kolaylığı: Bir haritada temizlik %85'i geçtiğinde kalan en yakın kar/yığın yönünü gösteren küçük bir yön oku çıksın, %97-98'e ulaşınca kalan minik kırıntıları otomatik temizleyip bölümü kutlama ile bitirsin.
+
+6. AYARLAR MENÜSÜ VE KALICI KAYIT:
+- Sağ üstte sade bir Ayarlar (Dişli) butonu olsun: içinde Grafik Kalitesi (Düşük / Orta / Yüksek), Kamera Açısı Değiştirme (Normal / Yakın / Geniş) ve mobilde isteyenler için "Otomatik Gaz" aç/kapa seçeneği bulunsun.
+- Para, alınan tüm araçlar, renkler, upgrade'ler, ayarlar ve bölüm ilerlemeleri localStorage ile otomatik kaydedilsin.
+
+7. PERFORMANS VE MOBİL UYUMLULUK:
+- Tüm bunları FPS düşürmeden (60 FPS, InstancedMesh, paylaşılan materyal ve obje havuzu kullanarak) optimize et.
+- index.html'deki notranslate korumasını ve mobil 100vw / 100dvh / overflow: hidden / touch-action: none ayarlarını koru; üst HUD butonları telefon ekranından taşmasın.

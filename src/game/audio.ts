@@ -27,7 +27,7 @@ export class FrostcrestAudio {
     }
   }
 
-  updateEngine(active: boolean, speedFrac: number, turbo: boolean, isHeavyDiesel: boolean) {
+  updateEngine(active: boolean, speedFrac: number, turbo: boolean, isHeavyDiesel: boolean, hyperTurbo = false) {
     if (this.muted || !this.ctx || !active) {
       if (this.engineGain && this.ctx) {
         this.engineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
@@ -54,11 +54,20 @@ export class FrostcrestAudio {
 
     const now = this.ctx.currentTime;
     const baseFreq = isHeavyDiesel ? 42 : 56;
-    const targetFreq = baseFreq + speedFrac * (isHeavyDiesel ? 68 : 95) + (turbo ? 32 : 0);
-    this.engineOsc.type = isHeavyDiesel ? 'sawtooth' : 'triangle';
-    this.engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.07);
-    this.engineFilter.frequency.setTargetAtTime(240 + speedFrac * 620 + (turbo ? 300 : 0), now, 0.08);
-    this.engineGain.gain.setTargetAtTime(0.032 + speedFrac * 0.035 + (turbo ? 0.02 : 0), now, 0.08);
+    const hyperBoost = hyperTurbo ? 75 : turbo ? 32 : 0;
+    const targetFreq = baseFreq + speedFrac * (isHeavyDiesel ? 68 : 95) + hyperBoost;
+    this.engineOsc.type = hyperTurbo ? 'sawtooth' : isHeavyDiesel ? 'sawtooth' : 'triangle';
+    this.engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.06);
+    this.engineFilter.frequency.setTargetAtTime(
+      240 + speedFrac * 620 + (hyperTurbo ? 680 : turbo ? 300 : 0),
+      now,
+      0.07
+    );
+    this.engineGain.gain.setTargetAtTime(
+      0.032 + speedFrac * 0.035 + (hyperTurbo ? 0.035 : turbo ? 0.02 : 0),
+      now,
+      0.07
+    );
   }
 
   playClearPop(pitchMult = 1.0) {
@@ -70,14 +79,14 @@ export class FrostcrestAudio {
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(340 * pitchMult, now);
-    osc.frequency.exponentialRampToValueAtTime(620 * pitchMult, now + 0.06);
-    gain.gain.setValueAtTime(0.045, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    osc.frequency.setValueAtTime(320 * pitchMult, now);
+    osc.frequency.exponentialRampToValueAtTime(590 * pitchMult, now + 0.055);
+    gain.gain.setValueAtTime(0.04, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
     osc.connect(gain);
     gain.connect(this.ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.08);
+    osc.stop(now + 0.075);
   }
 
   playCoin() {
@@ -95,6 +104,46 @@ export class FrostcrestAudio {
       gain.connect(this.ctx.destination);
       osc.start(now + idx * 0.055);
       osc.stop(now + idx * 0.055 + 0.15);
+    });
+  }
+
+  playMegaExplosion() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    // Punchy low impact boom
+    const sub = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(140, now);
+    sub.frequency.exponentialRampToValueAtTime(36, now + 0.34);
+    subGain.gain.setValueAtTime(0.18, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    sub.connect(subGain);
+    subGain.connect(this.ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.38);
+
+    // Rising hyper-turbine warp chime
+    [440, 659.25, 880, 1318.5].forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1800, now + idx * 0.045);
+
+      osc.frequency.setValueAtTime(freq * 0.85, now + idx * 0.045);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.35, now + idx * 0.045 + 0.22);
+      gain.gain.setValueAtTime(0.055, now + idx * 0.045);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.045 + 0.24);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now + idx * 0.045);
+      osc.stop(now + idx * 0.045 + 0.26);
     });
   }
 
