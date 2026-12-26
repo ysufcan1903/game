@@ -1,89 +1,29 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
-import { Check } from 'lucide-react';
-import { SnowPlowEngine } from './game/SnowPlowEngine';
-import { LanguageCode, detectDefaultLanguage, getStrings } from './game/i18n';
-import {
-  GameHudSnapshot,
-  GameScreen,
-  MapId,
-  ModSlot,
-  PersistentSave,
-  UpgradeKey,
-  VehicleId,
-  createDefaultSave,
-  loadSave,
-} from './game/types';
-import { TitleOverlay } from './components/TitleOverlay';
+import React, { useEffect, useRef, useState } from 'react';
+import { Home, Play, RotateCcw, Trophy, Wrench } from 'lucide-react';
+import { FrostcrestEngine } from './game/FrostcrestEngine';
+import { getFrostcrestStrings } from './game/i18n';
+import { PlowHudSnapshot } from './game/types';
 import { GameHud } from './components/GameHud';
-import { ShopModal, ShopTab } from './components/ShopModal';
-import { TouchControls, TouchInputPayload } from './components/TouchControls';
+import { ShopModal } from './components/ShopModal';
+import { TitleOverlay } from './components/TitleOverlay';
+import { TouchControls } from './components/TouchControls';
 
-const INITIAL_HUD: GameHudSnapshot = {
-  screen: 'title',
-  language: detectDefaultLanguage(),
-  mapId: 'alpine',
-  mapName: 'Snowy Village',
-  debrisName: 'Powder Snow',
-  shiftNumber: 1,
-  shiftTitle: 'Morning Shift',
-  timeRemaining: 95,
-  clearedPercent: 0,
-  targetPercent: 72,
-  coins: 0,
-  totalCoinsEarned: 0,
-  comboMultiplier: 1,
-  comboPoints: 0,
-  comboTimerRatio: 0,
-  isDrifting: false,
-  boostCharge: 100,
-  isBoosting: false,
-  overdriveRemaining: 0,
-  speedKmh: 0,
-  nearGarage: false,
-  driftsSmashed: 0,
-  totalDrifts: 12,
-  lastShiftBonus: 0,
-  lastShiftPerfection: false,
-  muted: false,
-  missions: [],
-  eventBanner: null,
-  activeVehicleName: 'Frostcrest 4x4',
-};
-
-export default function App() {
-  const mountRef = useRef<HTMLDivElement | null>(null);
-  const engineRef = useRef<SnowPlowEngine | null>(null);
-  const shopOriginRef = useRef<GameScreen>('playing');
-
-  const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
-  const [saveSnapshot, setSaveSnapshot] = useState<PersistentSave>(() => loadSave() ?? createDefaultSave());
-  const [shopInitialTab, setShopInitialTab] = useState<ShopTab>('vehicles');
+export function App() {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<FrostcrestEngine | null>(null);
+  const [hud, setHud] = useState<PlowHudSnapshot | null>(null);
   const [contextLost, setContextLost] = useState(false);
-  const [showTouchControls, setShowTouchControls] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return (
-      'ontouchstart' in window ||
-      navigator.maxTouchPoints > 0 ||
-      window.matchMedia('(pointer: coarse)').matches ||
-      window.innerWidth < 1024
-    );
-  });
 
   useEffect(() => {
-    const el = mountRef.current;
-    if (!el) return;
+    const container = containerRef.current;
+    if (!container) return;
 
-    const engine = new SnowPlowEngine(
-      el,
-      (snapshot) => {
-        setHud(snapshot);
-      },
-      (lost) => {
-        setContextLost(lost);
-      },
+    const engine = new FrostcrestEngine(
+      container,
+      (snapshot) => setHud(snapshot),
+      (lost) => setContextLost(lost)
     );
     engineRef.current = engine;
-    setSaveSnapshot(engine.getSaveSnapshot());
 
     return () => {
       engine.dispose();
@@ -91,328 +31,183 @@ export default function App() {
     };
   }, []);
 
-  const refreshSave = useCallback(() => {
-    if (engineRef.current) {
-      setSaveSnapshot(engineRef.current.getSaveSnapshot());
-    }
-  }, []);
-
-  const handleStart = useCallback(() => {
-    engineRef.current?.startNewShift();
-    refreshSave();
-  }, [refreshSave]);
-
-  const handleOpenShopFrom = useCallback(
-    (origin: GameScreen, tab: ShopTab = 'vehicles') => {
-      shopOriginRef.current = origin;
-      setShopInitialTab(tab);
-      refreshSave();
-      engineRef.current?.setScreen('shop');
-    },
-    [refreshSave],
-  );
-
-  const handleToggleShop = useCallback(() => {
-    refreshSave();
-    setShopInitialTab('vehicles');
-    if (hud.screen !== 'shop') {
-      shopOriginRef.current = hud.screen === 'paused' ? 'playing' : hud.screen;
-    }
-    engineRef.current?.toggleShop();
-  }, [hud.screen, refreshSave]);
-
-  const handleCloseShop = useCallback(() => {
-    if (!engineRef.current) return;
-    const target = shopOriginRef.current === 'shop' ? 'playing' : shopOriginRef.current;
-    engineRef.current.setScreen(target);
-  }, []);
-
-  const handleBuyUpgrade = useCallback(
-    (key: UpgradeKey) => {
-      engineRef.current?.buyUpgrade(key);
-      refreshSave();
-    },
-    [refreshSave],
-  );
-
-  const handleSelectPaint = useCallback(
-    (paintId: string) => {
-      engineRef.current?.selectOrBuyPaint(paintId);
-      refreshSave();
-    },
-    [refreshSave],
-  );
-
-  const handleSelectVehicle = useCallback(
-    (vehicleId: VehicleId) => {
-      engineRef.current?.selectOrBuyVehicle(vehicleId);
-      refreshSave();
-    },
-    [refreshSave],
-  );
-
-  const handleSelectMod = useCallback(
-    (slot: ModSlot, id: string) => {
-      engineRef.current?.selectOrBuyMod(slot, id);
-      refreshSave();
-    },
-    [refreshSave],
-  );
-
-  const handleSelectMap = useCallback(
-    (mapId: MapId) => {
-      engineRef.current?.selectOrBuyMap(mapId);
-      refreshSave();
-    },
-    [refreshSave],
-  );
-
-  const handleSelectLanguage = useCallback(
-    (lang: LanguageCode) => {
-      engineRef.current?.setLanguage(lang);
-      refreshSave();
-    },
-    [refreshSave],
-  );
-
-  const handlePurchaseIap = useCallback(
-    (packId: string) => {
-      engineRef.current?.purchaseIapPack(packId);
-      refreshSave();
-    },
-    [refreshSave],
-  );
-
-  const handleTouchChange = useCallback((input: TouchInputPayload) => {
-    engineRef.current?.setTouchInput(input);
-  }, []);
-
-  const handleDrawRadar = useCallback((ctx: CanvasRenderingContext2D, size: number) => {
-    engineRef.current?.drawMiniMap(ctx, size);
-  }, []);
-
-  const handleHonk = useCallback(() => {
-    engineRef.current?.honkHorn();
-  }, []);
-
-  const s = getStrings(hud.language);
+  const engine = engineRef.current;
+  const s = hud ? getFrostcrestStrings(hud.language) : null;
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#121c2b]">
-      {/* Isolated WebGL Viewport Container */}
-      <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+    <div translate="no" className="notranslate relative w-full h-full bg-[#09111d] select-none overflow-hidden">
+      {/* Live 3D Frostcrest Viewport */}
+      <div ref={containerRef} className="absolute inset-0 w-full h-full" />
 
-      {contextLost && (
-        <div className="absolute inset-0 z-50 bg-[#0e1726] flex items-center justify-center p-6 text-center">
-          <div className="max-w-sm">
-            <h2 className="font-display text-xl font-bold text-white">Graphics Context Paused</h2>
-            <p className="text-sm text-slate-300 mt-2">
-              Your browser temporarily paused 3D rendering. Restoring automatically or reload to continue.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Title Screen */}
-      {hud.screen === 'title' && (
-        <TitleOverlay
-          highestShift={saveSnapshot.highestShift}
-          coins={hud.coins}
-          selectedMap={saveSnapshot.selectedMap}
-          language={saveSnapshot.language}
-          stats={saveSnapshot.stats}
-          onStart={handleStart}
-          onOpenShop={() => handleOpenShopFrom('title', 'vehicles')}
-          onSelectMap={handleSelectMap}
-          onSelectLanguage={handleSelectLanguage}
-        />
-      )}
-
-      {/* Active Gameplay HUD & Touch Controls */}
-      {hud.screen === 'playing' && (
-        <>
-          <GameHud
+      <div key="overlay-title">
+        {hud && s && hud.gameState === 'title' ? (
+          <TitleOverlay
             hud={hud}
-            showTouchControls={showTouchControls}
-            onToggleTouchControls={() => setShowTouchControls((prev) => !prev)}
-            onToggleShop={handleToggleShop}
-            onOpenStore={() => handleOpenShopFrom('playing', 'store')}
-            onTogglePause={() => engineRef.current?.togglePause()}
-            onToggleMute={() => engineRef.current?.toggleMute()}
-            onHonk={handleHonk}
-            onDrawRadar={handleDrawRadar}
+            onSelectLanguage={(lang) => engine?.setLanguage(lang)}
+            onSelectMode={(modeId) => engine?.selectMode(modeId)}
+            onStartShift={() => engine?.startShift()}
+            onOpenGarage={() => engine?.openGarage('title')}
           />
-          {showTouchControls && (
-            <TouchControls
-              onTouchChange={handleTouchChange}
-              boostCharge={hud.boostCharge}
-              overdriveActive={hud.overdriveRemaining > 0}
-              language={hud.language}
+        ) : null}
+      </div>
+
+      <div key="overlay-playing">
+        {hud && s && hud.gameState === 'playing' ? (
+          <div key="playing-hud-wrap">
+            <GameHud
+              hud={hud}
+              onPause={() => engine?.pauseGame()}
+              onOpenGarage={() => engine?.openGarage('paused')}
+              onToggleBeacon={() => engine?.triggerHornBeacon()}
+              onToggleMute={() => engine?.toggleMute()}
             />
-          )}
-        </>
-      )}
+            <TouchControls
+              language={hud.language}
+              onTouchInput={(input) => engine?.setTouchInput(input)}
+            />
+          </div>
+        ) : null}
+      </div>
 
-      {/* Garage Shop Modal */}
-      {hud.screen === 'shop' && (
-        <ShopModal
-          save={saveSnapshot}
-          initialTab={shopInitialTab}
-          onBuyUpgrade={handleBuyUpgrade}
-          onSelectVehicle={handleSelectVehicle}
-          onSelectPaint={handleSelectPaint}
-          onSelectMod={handleSelectMod}
-          onSelectMap={handleSelectMap}
-          onSelectLanguage={handleSelectLanguage}
-          onPurchaseIap={handlePurchaseIap}
-          onClose={handleCloseShop}
-        />
-      )}
+      <div key="overlay-garage">
+        {hud && s && hud.gameState === 'garage' ? (
+          <ShopModal
+            hud={hud}
+            onClose={() => engine?.closeGarage()}
+            onPreviewVehicle={(id) => engine?.setPreviewVehicle(id)}
+            onBuyOrSelectVehicle={(id) => engine?.buyOrSelectVehicle(id)}
+            onBuyOrSelectPaint={(id) => engine?.buyOrSelectPaint(id)}
+            onBuyUpgrade={(key) => engine?.buyUpgrade(key)}
+            onBuyOrSelectMod={(id) => engine?.buyOrSelectMod(id)}
+            onPurchaseIap={(packId) => engine?.purchaseIapPack(packId)}
+          />
+        ) : null}
+      </div>
 
-      {/* Pause Modal */}
-      {hud.screen === 'paused' && (
-        <div className="absolute inset-0 z-30 bg-[#0b121d]/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#152030] border border-white/15 rounded-2xl p-6 text-center">
-            <h2 className="font-display text-2xl font-bold text-white">{s.pausedTitle}</h2>
-            <p className="text-sm text-slate-300 mt-1">
-              {hud.mapName} · {hud.clearedPercent}% {s.clearedWord} · {hud.activeVehicleName}
-            </p>
+      <div key="overlay-paused">
+        {hud && s && hud.gameState === 'paused' ? (
+          <div className="absolute inset-0 z-30 bg-black/65 flex items-center justify-center p-4">
+            <div className="bg-[#09111d] border border-white/15 rounded-2xl p-6 max-w-sm w-full shadow-2xl">
+              <h2 className="font-display text-2xl font-bold text-white text-center">
+                <span>{s.pausedTitle}</span>
+              </h2>
+              <div className="mt-5 flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => engine?.resumeGame()}
+                  className="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display font-bold inline-flex items-center justify-center gap-2"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>{s.resumeBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engine?.openGarage('paused')}
+                  className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-white/10 font-display font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  <Wrench className="w-4 h-4 text-amber-400" />
+                  <span>{s.garageBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engine?.startShift()}
+                  className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-white/10 font-display font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  <RotateCcw className="w-4 h-4 text-sky-400" />
+                  <span>{s.restartBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engine?.backToTitle()}
+                  className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 border border-white/10 font-display font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  <Home className="w-4 h-4" />
+                  <span>{s.backToLobbyBtn}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
 
-            {hud.missions.length > 0 && (
-              <div className="mt-4 bg-[#101926] border border-white/10 rounded-xl p-3 text-left space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-400">{s.contractsLabel}</div>
-                {hud.missions.map((m) => (
-                  <div
-                    key={m.id}
-                    className={`flex items-center justify-between text-xs ${
-                      m.completed ? 'text-emerald-300' : 'text-slate-200'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      {m.completed && <Check className="w-3.5 h-3.5" />}
-                      {m.label}
-                    </span>
-                    <span className="font-mono-num text-amber-300">
-                      {m.completed ? `+$${m.rewardCoins}` : `${m.current}/${m.target}`}
-                    </span>
+      <div key="overlay-roundComplete">
+        {hud && s && hud.gameState === 'roundComplete' ? (
+          <div className="absolute inset-0 z-30 bg-black/70 flex items-center justify-center p-4">
+            <div className="bg-[#09111d] border border-amber-400/35 rounded-2xl p-6 max-w-md w-full shadow-2xl">
+              <div className="flex flex-col items-center text-center">
+                <div className="w-12 h-12 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center mb-3">
+                  <Trophy className="w-6 h-6 text-amber-300" />
+                </div>
+                <h2 className="font-display text-2xl font-bold text-white">
+                  <span>{s.shiftDoneTitle}</span>
+                </h2>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5 mt-5">
+                <div className="bg-slate-900 border border-white/10 rounded-xl p-3 text-center">
+                  <div className="text-[11px] text-slate-400"><span>{s.clearedStat}</span></div>
+                  <div className="font-mono-num text-lg font-bold text-sky-300 mt-0.5">
+                    <span>{`${hud.clearedPct}%`}</span>
                   </div>
-                ))}
+                </div>
+                <div className="bg-slate-900 border border-white/10 rounded-xl p-3 text-center">
+                  <div className="text-[11px] text-slate-400"><span>{s.earnedStat}</span></div>
+                  <div className="font-mono-num text-lg font-bold text-amber-300 mt-0.5">
+                    <span>{`+$${hud.runCoins.toLocaleString()}`}</span>
+                  </div>
+                </div>
+                <div className="bg-slate-900 border border-white/10 rounded-xl p-3 text-center">
+                  <div className="text-[11px] text-slate-400"><span>{s.bestClearedStat}</span></div>
+                  <div className="font-mono-num text-lg font-bold text-emerald-300 mt-0.5">
+                    <span>{`${hud.save.bestClearedPct}%`}</span>
+                  </div>
+                </div>
               </div>
-            )}
 
-            <div className="mt-5 flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.setScreen('playing')}
-                className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm cursor-pointer"
-              >
-                {s.resumeShift}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOpenShopFrom('paused', 'vehicles')}
-                className="w-full py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-white font-semibold text-sm cursor-pointer"
-              >
-                {s.garageAndMods}
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.startNewShift(hud.shiftNumber)}
-                className="w-full py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-slate-200 font-semibold text-sm cursor-pointer"
-              >
-                {s.restartShift}
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.resetCareerProgress()}
-                className="w-full py-2.5 rounded-xl text-xs text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 transition-colors cursor-pointer mt-1"
-              >
-                {s.resetCareer}
-              </button>
+              <div className="mt-5 flex flex-col sm:flex-row gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => engine?.startShift()}
+                  className="flex-1 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display font-bold inline-flex items-center justify-center gap-2"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>{s.nextShiftBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engine?.openGarage('title')}
+                  className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-white/15 font-display font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  <Wrench className="w-4 h-4 text-amber-400" />
+                  <span>{s.garageBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engine?.backToTitle()}
+                  className="py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 border border-white/10 font-display font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  <Home className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        ) : null}
+      </div>
 
-      {/* Shift Complete Modal */}
-      {hud.screen === 'shiftComplete' && (
-        <div className="absolute inset-0 z-30 bg-[#0b121d]/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#152030] border border-amber-400/35 rounded-2xl p-6 sm:p-7 text-center">
-            <p className="text-xs font-semibold text-emerald-300 tracking-wide">
-              {hud.lastShiftPerfection ? s.perfectionTitle : s.shiftComplete}
-            </p>
-            <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white mt-1">
-              {s.modeCleared(hud.mapName)}
-            </h2>
-
-            <div className="mt-5 grid grid-cols-3 gap-2.5 bg-[#101926] border border-white/10 rounded-xl p-4">
-              <div>
-                <span className="text-[11px] text-slate-400 block">{s.clearedStat}</span>
-                <span className="font-mono-num text-lg font-bold text-white">{hud.clearedPercent}%</span>
-              </div>
-              <div>
-                <span className="text-[11px] text-slate-400 block">{s.shiftBonusStat}</span>
-                <span className="font-mono-num text-lg font-bold text-amber-300">+${hud.lastShiftBonus}</span>
-              </div>
-              <div>
-                <span className="text-[11px] text-slate-400 block">{s.totalCoinsStat}</span>
-                <span className="font-mono-num text-lg font-bold text-emerald-300">${hud.coins.toLocaleString()}</span>
-              </div>
-            </div>
-
-            <div className="mt-6 flex flex-col sm:flex-row gap-2.5">
-              <button
-                type="button"
-                onClick={() => handleOpenShopFrom('shiftComplete', 'vehicles')}
-                className="flex-1 py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-white font-semibold text-sm cursor-pointer"
-              >
-                {s.garageAndMods}
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.startNewShift(hud.shiftNumber + 1)}
-                className="flex-1 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm cursor-pointer"
-              >
-                {s.nextShift(hud.shiftNumber + 1)}
-              </button>
+      <div key="overlay-contextLost">
+        {contextLost ? (
+          <div className="absolute inset-0 z-50 bg-[#09111d]/95 flex items-center justify-center p-6 text-center">
+            <div className="bg-slate-900 border border-rose-400/40 rounded-2xl p-6 max-w-sm">
+              <h3 className="font-display text-lg font-bold text-white"><span>3D Render Paused</span></h3>
+              <p className="text-xs text-slate-300 mt-2">
+                <span>Graphics context interrupted. Reloading or restoring automatically.</span>
+              </p>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* Shift Failed Modal */}
-      {hud.screen === 'shiftFailed' && (
-        <div className="absolute inset-0 z-30 bg-[#0b121d]/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#152030] border border-rose-400/35 rounded-2xl p-6 sm:p-7 text-center">
-            <p className="text-xs font-semibold text-rose-300 tracking-wide">
-              {s.shiftFailedTitle}
-            </p>
-            <h2 className="font-display text-2xl font-extrabold text-white mt-1">
-              {s.roadsBlocked}
-            </h2>
-            <p className="text-sm text-slate-300 mt-2">
-              {s.failedDesc(hud.clearedPercent, hud.mapName, hud.targetPercent, hud.coins)}
-            </p>
-
-            <div className="mt-6 flex flex-col sm:flex-row gap-2.5">
-              <button
-                type="button"
-                onClick={() => handleOpenShopFrom('shiftFailed', 'vehicles')}
-                className="flex-1 py-3 rounded-xl bg-[#1f2e44] hover:bg-[#283b57] text-white font-semibold text-sm cursor-pointer"
-              >
-                {s.garageAndMods}
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.startNewShift(hud.shiftNumber)}
-                className="flex-1 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm cursor-pointer"
-              >
-                {s.retryShift(hud.shiftNumber)}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        ) : null}
+      </div>
     </div>
   );
 }
+
+export default App;

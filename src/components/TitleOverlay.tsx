@@ -1,159 +1,154 @@
 import React from 'react';
-import { Globe } from 'lucide-react';
-import { LANGUAGES, LanguageCode, getStrings } from '../game/i18n';
-import { CareerStats, MAPS, MapId, getDriverRank } from '../game/types';
+import { Award, Play, ShieldCheck, Wrench } from 'lucide-react';
+import { LANGUAGES, LanguageCode, getFrostcrestStrings } from '../game/i18n';
+import { MODE_MAPS, ModeId, PlowHudSnapshot } from '../game/types';
 
 interface TitleOverlayProps {
-  highestShift: number;
-  coins: number;
-  selectedMap: MapId;
-  language: LanguageCode;
-  stats: CareerStats;
-  onStart: () => void;
-  onOpenShop: () => void;
-  onSelectMap: (mapId: MapId) => void;
+  hud: PlowHudSnapshot;
   onSelectLanguage: (lang: LanguageCode) => void;
+  onSelectMode: (modeId: ModeId) => void;
+  onStartShift: () => void;
+  onOpenGarage: () => void;
 }
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
-  highestShift,
-  coins,
-  selectedMap,
-  language,
-  stats,
-  onStart,
-  onOpenShop,
-  onSelectMap,
+  hud,
   onSelectLanguage,
+  onSelectMode,
+  onStartShift,
+  onOpenGarage,
 }) => {
-  const s = getStrings(language);
-  const rank = getDriverRank(stats);
-  const activeModeText = s.modes[selectedMap];
+  const s = getFrostcrestStrings(hud.language);
 
   return (
-    <div className="absolute inset-0 z-20 flex items-center pointer-events-none overflow-y-auto">
-      <div className="absolute inset-0 bg-gradient-to-r from-[#0e1726]/92 via-[#0e1726]/65 to-[#0e1726]/20" />
-
-      <div className="relative z-10 w-full max-w-2xl px-4 sm:px-12 py-5 sm:py-8 flex flex-col items-start gap-3.5 sm:gap-5 pointer-events-auto my-auto">
-        {/* Top bar: Language Switcher */}
-        <div className="flex flex-wrap items-center gap-1.5 bg-[#0d1624]/85 border border-white/15 rounded-xl px-2.5 py-1.5">
-          <Globe className="w-3.5 h-3.5 text-sky-300 mr-0.5" />
-          {LANGUAGES.map((lang) => (
-            <button
-              key={lang.code}
-              type="button"
-              onClick={() => onSelectLanguage(lang.code)}
-              title={lang.label}
-              className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
-                language === lang.code
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-white/10'
-              }`}
-            >
-              {lang.short}
-            </button>
-          ))}
-        </div>
-
-        {/* Title Header */}
-        <div className="flex items-center gap-3.5 sm:gap-4">
-          <svg
-            width="50"
-            height="50"
-            viewBox="0 0 64 64"
-            fill="none"
-            xmlns="http://www.w3.org/2000/svg"
-            aria-hidden="true"
-            className="shrink-0"
-          >
-            <rect width="64" height="64" rx="14" fill="#1b2a40" stroke="#f59e0b" strokeWidth="2.5" />
-            <path d="M12 42L24 22L33 34L43 19L54 42H12Z" fill="#dce9f7" fillOpacity="0.24" />
-            <path d="M17 44H42V32H25L17 44Z" fill="#d6342c" />
-            <path d="M26 32H40V25H29L26 32Z" fill="#f1f6fc" />
-            <path d="M10 46L17 34H22L15 48H10V46Z" fill="#f59e0b" />
-            <circle cx="24" cy="47" r="4.5" fill="#161d26" stroke="#cbd5e1" strokeWidth="2" />
-            <circle cx="38" cy="47" r="4.5" fill="#161d26" stroke="#cbd5e1" strokeWidth="2" />
-          </svg>
-          <div>
-            <p className="text-[11px] sm:text-xs font-semibold tracking-wide text-amber-300/95">
-              {activeModeText?.name} · {activeModeText?.debris} · {rank.title}
-            </p>
-            <h1 className="font-display text-2xl sm:text-5xl font-extrabold tracking-tight text-white leading-none mt-1">
-              {s.gameTitle}
+    <div translate="no" className="notranslate absolute inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-6">
+      {/* Top Bar: Brand + Coins + Language Selector */}
+      <div className="flex flex-wrap items-start justify-between gap-3 pointer-events-auto">
+        <div className="bg-[#09111d]/92 border border-white/12 rounded-xl px-4 py-3 shadow-2xl max-w-xl">
+          <div className="flex items-center gap-3">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-wider text-white">
+              <span>{s.gameTitle}</span>
             </h1>
+            <span key="vip-slot" className={hud.vipPass ? 'inline-flex items-center gap-1 bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[11px] font-bold px-2 py-0.5 rounded' : 'hidden'}>
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{s.vipBadge}</span>
+            </span>
           </div>
+          <p className="text-xs sm:text-sm text-slate-300 mt-1">
+            <span>{s.subtitle}</span>
+          </p>
         </div>
 
-        <p className="text-xs sm:text-base text-slate-200/90 leading-relaxed max-w-xl">
-          {s.titleSubtitle}
-        </p>
-
-        {/* 6-Mode Direct Selector Grid */}
-        <div className="w-full">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-2">
-            {s.selectMode}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="bg-[#09111d]/92 border border-amber-400/30 rounded-xl px-3.5 py-2 flex items-center gap-3 shadow-xl">
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                <span>{s.coinsLabel}</span>
+              </div>
+              <div className="font-mono-num text-base font-bold text-amber-300">
+                <span>{`$${hud.coins.toLocaleString()}`}</span>
+              </div>
+            </div>
+            <div className="w-px h-7 bg-white/10" />
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                <Award className="w-3 h-3 text-sky-400" />
+                <span>{s.bestClearedStat}</span>
+              </div>
+              <div className="font-mono-num text-base font-bold text-sky-300">
+                <span>{`${hud.save.bestClearedPct}%`}</span>
+              </div>
+            </div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {MAPS.map((m) => {
-              const modeCopy = s.modes[m.id];
-              const isActive = selectedMap === m.id;
+
+          <div className="bg-[#09111d]/92 border border-white/12 rounded-xl p-1 flex items-center gap-1 shadow-xl">
+            {LANGUAGES.map((lang) => {
+              const active = hud.language === lang.code;
               return (
                 <button
-                  key={m.id}
+                  key={`lang-${lang.code}`}
                   type="button"
-                  onClick={() => onSelectMap(m.id)}
-                  className={`rounded-xl px-3 py-2 text-left border transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-[#20334d] border-amber-400 text-white'
-                      : 'bg-[#121e2e]/90 border-white/12 text-slate-200 hover:bg-[#1a2b40]'
+                  onClick={() => onSelectLanguage(lang.code)}
+                  className={`px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    active
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-300 hover:bg-white/10'
                   }`}
+                  title={lang.label}
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span
-                      className="inline-block w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: m.badgeColor }}
-                    />
-                    <span className="text-[10px] font-mono-num font-bold text-emerald-300 ml-auto">
-                      {s.payMultLabel(m.payoutBonusMult.toFixed(2))}
-                    </span>
-                  </div>
-                  <div className="font-display font-bold text-xs sm:text-sm text-white truncate mt-1">
-                    {modeCopy?.name ?? m.name}
-                  </div>
-                  <div className="text-[10px] text-sky-300 truncate">
-                    {modeCopy?.debris ?? m.debrisName}
-                  </div>
+                  <span>{lang.short}</span>
                 </button>
               );
             })}
           </div>
         </div>
+      </div>
 
-        {/* Primary Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-1">
-          <button
-            type="button"
-            onClick={onStart}
-            className="px-6 py-3.5 min-h-[48px] rounded-xl bg-amber-500 hover:bg-amber-400 active:translate-y-0.5 text-slate-950 font-display font-bold text-sm sm:text-base tracking-tight transition-transform duration-150 cursor-pointer whitespace-nowrap"
-          >
-            {highestShift > 1 ? s.startShift(highestShift) : s.startFirstShift}
-          </button>
+      {/* Bottom Dock: 6 Clearing Modes & Action Buttons */}
+      <div className="pointer-events-auto flex flex-col gap-3 max-w-5xl w-full mx-auto">
+        <div className="bg-[#09111d]/92 border border-white/12 rounded-2xl p-3.5 sm:p-4 shadow-2xl">
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <h2 className="font-display text-xs sm:text-sm font-semibold uppercase tracking-wider text-sky-300">
+              <span>{s.selectModeHeading}</span>
+            </h2>
+            <span className="text-[11px] text-slate-400 hidden sm:inline">{s.controlsDesktop}</span>
+            <span className="text-[11px] text-slate-400 sm:hidden">{s.controlsMobile}</span>
+          </div>
 
-          <button
-            type="button"
-            onClick={onOpenShop}
-            className="px-4 py-3.5 min-h-[48px] rounded-xl bg-[#1a2638] hover:bg-[#233249] border border-white/15 text-slate-100 font-semibold text-xs sm:text-sm transition-colors duration-150 cursor-pointer whitespace-nowrap"
-          >
-            {s.garageAndMods} · ${coins.toLocaleString()}
-          </button>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            {MODE_MAPS.map((mode) => {
+              const active = hud.modeId === mode.id;
+              const info = s.modes[mode.id];
+              return (
+                <button
+                  key={`mode-${mode.id}`}
+                  type="button"
+                  onClick={() => onSelectMode(mode.id)}
+                  className={`text-left rounded-xl p-2.5 border transition-all ${
+                    active
+                      ? 'bg-sky-500/20 border-sky-400 shadow-lg'
+                      : 'bg-slate-900/80 border-white/10 hover:border-white/25'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5 mb-1">
+                    <span
+                      className="w-3.5 h-3.5 rounded-sm border border-white/30 shrink-0"
+                      style={{ backgroundColor: mode.surfaceHex }}
+                    />
+                    <span className="font-mono-num text-[11px] font-bold text-amber-300">
+                      {`${mode.payoutMult.toFixed(2).replace(/\.00$/, '')}x`}
+                    </span>
+                  </div>
+                  <div className="text-xs font-bold text-white truncate">
+                    <span>{info.surface}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate">
+                    <span>{info.name}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-3.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onStartShift}
+              className="flex-1 inline-flex items-center justify-center gap-2.5 bg-sky-500 hover:bg-sky-400 active:bg-sky-600 text-slate-950 font-display font-bold text-base sm:text-lg py-3 px-6 rounded-xl shadow-lg transition-colors"
+            >
+              <Play className="w-5 h-5 fill-current" />
+              <span>{s.startShiftBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenGarage}
+              className="inline-flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 text-white border border-white/15 font-display font-semibold text-sm sm:text-base py-3 px-5 rounded-xl transition-colors"
+            >
+              <Wrench className="w-4 h-4 text-amber-400" />
+              <span>{s.garageBtn}</span>
+            </button>
+          </div>
         </div>
-
-        <p className="text-xs text-slate-300/80 font-mono-num hidden sm:block">
-          {s.pcHint}
-        </p>
-        <p className="text-[11px] text-slate-300/80 sm:hidden">
-          {s.mobileHint}
-        </p>
       </div>
     </div>
   );
