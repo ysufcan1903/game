@@ -295,7 +295,7 @@ const MODS_EN: Record<string, string> = {
 
 const DICT: Record<LanguageCode, FrostcrestStrings> = {
   tr: {
-    gameTitle: 'FROSTCREST PLOW',
+    gameTitle: 'Snow Plow Pro',
     subtitle: '3D Gerçekçi Kar, Çamur, Kum, Su & Toz Temizleme · Drift Kombosu · 20 İş Aracı',
     selectModeHeading: 'Temizleme Modu & Harita Seç',
     startShiftBtn: 'Temizliğe Başla',
@@ -401,7 +401,7 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     mods: MODS_TR,
   },
   en: {
-    gameTitle: 'FROSTCREST PLOW',
+    gameTitle: 'Snow Plow Pro',
     subtitle: '3D Realistic Snow, Mud, Sand, Floodwater & Dust Clearing · 20 Heavy Rigs',
     selectModeHeading: 'Select Clearing Mode & Map',
     startShiftBtn: 'Start Clearing',
@@ -507,7 +507,7 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     mods: MODS_EN,
   },
   az: {
-    gameTitle: 'FROSTCREST PLOW',
+    gameTitle: 'Snow Plow Pro',
     subtitle: '3D Realistik Qar, Palçıq, Qum, Su & Toz Təmizləmə · 20 Texnika',
     selectModeHeading: 'Təmizləmə Rejimi & Xəritə Seç',
     startShiftBtn: 'Təmizliyə Başla',
@@ -613,7 +613,7 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     mods: MODS_TR,
   },
   de: {
-    gameTitle: 'FROSTCREST PLOW',
+    gameTitle: 'Snow Plow Pro',
     subtitle: '3D Realistisches Schnee-, Schlamm-, Sand-, Wasser- & Staubräumen · 20 Fahrzeuge',
     selectModeHeading: 'Räummodus & Karte wählen',
     startShiftBtn: 'Schicht starten',
@@ -719,7 +719,7 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     mods: MODS_EN,
   },
   ru: {
-    gameTitle: 'FROSTCREST PLOW',
+    gameTitle: 'Snow Plow Pro',
     subtitle: '3D Реалистичная Уборка Снега, Грязи, Песка, Воды и Пыли · 20 Машин',
     selectModeHeading: 'Выбор режима и карты',
     startShiftBtn: 'Начать уборку',
@@ -825,7 +825,7 @@ const DICT: Record<LanguageCode, FrostcrestStrings> = {
     mods: MODS_EN,
   },
   es: {
-    gameTitle: 'FROSTCREST PLOW',
+    gameTitle: 'Snow Plow Pro',
     subtitle: 'Limpieza 3D Realista de Nieve, Barro, Arena, Agua y Polvo · 20 Vehículos',
     selectModeHeading: 'Elegir Modo y Mapa',
     startShiftBtn: 'Iniciar Limpieza',
